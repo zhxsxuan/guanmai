@@ -1,23 +1,32 @@
 'use client';
 
 import React from 'react';
-import { ConfigProvider, App as AntdApp, Layout, Menu, theme } from 'antd';
+import { ConfigProvider, App as AntdApp, Layout, Menu, theme, Button, Typography, Space } from 'antd';
 import {
   FileSearchOutlined,
   DashboardOutlined,
+  SettingOutlined,
+  LogoutOutlined,
 } from '@ant-design/icons';
 import { useRouter, usePathname } from 'next/navigation';
 import zhCN from 'antd/locale/zh_CN';
 
-const { Header, Sider, Content } = Layout;
+import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 
-export default function RootLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
+const { Header, Sider, Content } = Layout;
+const { Text } = Typography;
+
+const PUBLIC_PATHS = ['/login', '/register'];
+
+function AppShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
+  const { user, logout } = useAuth();
+
+  // Public pages — render without layout
+  if (PUBLIC_PATHS.includes(pathname) || !user) {
+    return <>{children}</>;
+  }
 
   const menuItems = [
     {
@@ -30,15 +39,98 @@ export default function RootLayout({
       icon: <FileSearchOutlined />,
       label: '审核任务',
     },
+    ...(user.role === 'admin'
+      ? [
+        {
+          key: '/settings',
+          icon: <SettingOutlined />,
+          label: '商户设置',
+        },
+      ]
+      : []),
   ];
 
   return (
-    <html lang="zh-CN">
+    <Layout style={{ minHeight: '100vh' }}>
+      <Sider
+        breakpoint="lg"
+        collapsedWidth="60"
+        style={{ background: '#001529' }}
+      >
+        <div
+          style={{
+            height: 64,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            color: '#fff',
+            fontWeight: 700,
+            fontSize: 16,
+          }}
+        >
+          观麦 AI
+        </div>
+        <Menu
+          theme="dark"
+          mode="inline"
+          selectedKeys={[pathname]}
+          items={menuItems}
+          onClick={({ key }) => router.push(key)}
+        />
+      </Sider>
+      <Layout>
+        <Header
+          style={{
+            background: '#fff',
+            padding: '0 24px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            borderBottom: '1px solid #f0f0f0',
+          }}
+        >
+          <Text strong style={{ fontSize: 16 }}>
+            {user.merchant_name} — 审核后台
+          </Text>
+          <Space>
+            <Text type="secondary">{user.display_name}</Text>
+            <Button
+              type="text"
+              icon={<LogoutOutlined />}
+              onClick={logout}
+            >
+              退出
+            </Button>
+          </Space>
+        </Header>
+        <Content
+          style={{
+            margin: 24,
+            padding: 24,
+            background: '#fff',
+            borderRadius: 8,
+            minHeight: 280,
+          }}
+        >
+          {children}
+        </Content>
+      </Layout>
+    </Layout>
+  );
+}
+
+export default function RootLayout({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
+  return (
+    <html lang="zh-CN" suppressHydrationWarning>
       <head>
         <title>观麦 AI 智能订单助手</title>
         <meta name="description" content="AI 订单结构化处理与人工审核系统" />
       </head>
-      <body style={{ margin: 0 }}>
+      <body style={{ margin: 0 }} suppressHydrationWarning>
         <ConfigProvider
           locale={zhCN}
           theme={{
@@ -50,62 +142,9 @@ export default function RootLayout({
           }}
         >
           <AntdApp>
-            <Layout style={{ minHeight: '100vh' }}>
-              <Sider
-                breakpoint="lg"
-                collapsedWidth="60"
-                style={{
-                  background: '#001529',
-                }}
-              >
-                <div
-                  style={{
-                    height: 64,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    color: '#fff',
-                    fontWeight: 700,
-                    fontSize: 16,
-                  }}
-                >
-                  观麦 AI
-                </div>
-                <Menu
-                  theme="dark"
-                  mode="inline"
-                  selectedKeys={[pathname]}
-                  items={menuItems}
-                  onClick={({ key }) => router.push(key)}
-                />
-              </Sider>
-              <Layout>
-                <Header
-                  style={{
-                    background: '#fff',
-                    padding: '0 24px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    fontWeight: 600,
-                    fontSize: 18,
-                    borderBottom: '1px solid #f0f0f0',
-                  }}
-                >
-                  AI 智能订单助手 — 审核后台
-                </Header>
-                <Content
-                  style={{
-                    margin: 24,
-                    padding: 24,
-                    background: '#fff',
-                    borderRadius: 8,
-                    minHeight: 280,
-                  }}
-                >
-                  {children}
-                </Content>
-              </Layout>
-            </Layout>
+            <AuthProvider>
+              <AppShell>{children}</AppShell>
+            </AuthProvider>
           </AntdApp>
         </ConfigProvider>
       </body>

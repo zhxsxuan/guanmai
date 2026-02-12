@@ -4,7 +4,7 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Enum, Index, String, Text, text
+from sqlalchemy import DateTime, Enum, ForeignKey, Index, String, Text, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -38,6 +38,12 @@ class OrderTask(Base):
         unique=True,
         nullable=False,
         comment="幂等控制: 来源事件ID",
+    )
+    merchant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("merchants.id", ondelete="CASCADE"),
+        nullable=False,
+        comment="所属商户",
     )
     group_id: Mapped[str] = mapped_column(
         String(255),
@@ -106,4 +112,5 @@ class OrderTask(Base):
     __table_args__ = (
         Index("idx_tasks_status", "status"),
         Index("idx_tasks_created", "created_at"),
+        Index("idx_tasks_merchant", "merchant_id"),
     )

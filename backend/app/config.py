@@ -26,6 +26,10 @@ class Settings(BaseSettings):
     # CORS
     cors_origins: list[str] = ["http://localhost:3000"]
 
+    # JWT
+    jwt_secret_key: str = "dev-secret-key-change-in-production"
+    jwt_expire_minutes: int = 1440  # 24 hours
+
     # Guanmai OpenAPI (预留)
     guanmai_api_base_url: str = ""
     guanmai_api_token: str = ""

@@ -26,7 +26,7 @@ export default function DashboardPage() {
               title="待审核"
               value={0}
               prefix={<ClockCircleOutlined style={{ color: '#faad14' }} />}
-              valueStyle={{ color: '#faad14' }}
+              styles={{ content: { color: '#faad14' } }}
             />
           </Card>
         </Col>
@@ -36,7 +36,7 @@ export default function DashboardPage() {
               title="审核中"
               value={0}
               prefix={<FileSearchOutlined style={{ color: '#1677ff' }} />}
-              valueStyle={{ color: '#1677ff' }}
+              styles={{ content: { color: '#1677ff' } }}
             />
           </Card>
         </Col>
@@ -46,7 +46,7 @@ export default function DashboardPage() {
               title="已完成"
               value={0}
               prefix={<CheckCircleOutlined style={{ color: '#52c41a' }} />}
-              valueStyle={{ color: '#52c41a' }}
+              styles={{ content: { color: '#52c41a' } }}
             />
           </Card>
         </Col>
@@ -56,7 +56,7 @@ export default function DashboardPage() {
               title="失败"
               value={0}
               prefix={<ExclamationCircleOutlined style={{ color: '#ff4d4f' }} />}
-              valueStyle={{ color: '#ff4d4f' }}
+              styles={{ content: { color: '#ff4d4f' } }}
             />
           </Card>
         </Col>

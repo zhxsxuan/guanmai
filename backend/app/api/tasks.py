@@ -1,13 +1,14 @@
-"""Task CRUD API endpoints for the human review platform."""
+"""Task CRUD API endpoints (protected — requires authentication)."""
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import get_current_user
 from app.database import get_db
+from app.models.merchant import User
 from app.models.order_task import TaskStatus
-from app.schemas.common import MessageResponse
 from app.schemas.task import (
     TaskConfirm,
     TaskCreate,
@@ -18,11 +19,15 @@ from app.schemas.task import (
 )
 from app.services.task_service import TaskService
 
-router = APIRouter()
+router = APIRouter(prefix="/tasks", tags=["审核任务"])
 
 
-def _get_service(db: AsyncSession = Depends(get_db)) -> TaskService:
-    return TaskService(db)
+def _get_service(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> TaskService:
+    """Create a TaskService scoped to the current merchant."""
+    return TaskService(db, current_user.merchant_id)
 
 
 @router.get("", response_model=TaskListResponse)
@@ -32,7 +37,7 @@ async def list_tasks(
     page_size: int = Query(20, ge=1, le=100, description="每页数量"),
     service: TaskService = Depends(_get_service),
 ) -> TaskListResponse:
-    """获取任务列表 (分页 + 状态筛选)."""
+    """List tasks for the current merchant with optional filtering and pagination."""
     orm_status = TaskStatus(status.value) if status else None
     tasks, total = await service.list_tasks(
         status=orm_status, page=page, page_size=page_size
@@ -50,19 +55,19 @@ async def get_task(
     task_id: UUID,
     service: TaskService = Depends(_get_service),
 ) -> TaskResponse:
-    """获取单个任务详情."""
+    """Get a single task by ID (scoped to current merchant)."""
     task = await service.get_task(task_id)
     if task is None:
-        raise HTTPException(status_code=404, detail="Task not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
     return TaskResponse.model_validate(task)
 
 
-@router.post("", response_model=TaskResponse, status_code=201)
+@router.post("", response_model=TaskResponse, status_code=status.HTTP_201_CREATED)
 async def create_task(
     data: TaskCreate,
     service: TaskService = Depends(_get_service),
 ) -> TaskResponse:
-    """创建新任务 (模拟/测试用)."""
+    """Create a new order task under the current merchant."""
     task = await service.create_task(data)
     return TaskResponse.model_validate(task)
 
@@ -73,10 +78,10 @@ async def update_task(
     data: TaskUpdate,
     service: TaskService = Depends(_get_service),
 ) -> TaskResponse:
-    """更新任务 (人工审核编辑)."""
+    """Update task fields (human review edits)."""
     task = await service.update_task(task_id, data)
     if task is None:
-        raise HTTPException(status_code=404, detail="Task not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
     return TaskResponse.model_validate(task)
 
 
@@ -86,8 +91,8 @@ async def confirm_task(
     data: TaskConfirm,
     service: TaskService = Depends(_get_service),
 ) -> TaskResponse:
-    """确认下单 — 保存人工修正结果并创建订单."""
+    """Confirm and finalize a task — save human result, mark as done."""
     task = await service.confirm_task(task_id, data)
     if task is None:
-        raise HTTPException(status_code=404, detail="Task not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
     return TaskResponse.model_validate(task)

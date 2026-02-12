@@ -16,10 +16,14 @@ from app.schemas.task import (
 
 
 class TaskService:
-    """Service class for order task operations."""
+    """Service class for order task operations.
 
-    def __init__(self, db: AsyncSession) -> None:
+    All queries are scoped to a specific merchant_id for data isolation.
+    """
+
+    def __init__(self, db: AsyncSession, merchant_id: UUID) -> None:
         self.db = db
+        self.merchant_id = merchant_id
 
     async def list_tasks(
         self,
@@ -29,8 +33,10 @@ class TaskService:
         page_size: int = 20,
     ) -> tuple[list[OrderTask], int]:
         """List tasks with optional status filter and pagination."""
-        query = select(OrderTask)
-        count_query = select(func.count(OrderTask.id))
+        query = select(OrderTask).where(OrderTask.merchant_id == self.merchant_id)
+        count_query = select(func.count(OrderTask.id)).where(
+            OrderTask.merchant_id == self.merchant_id
+        )
 
         if status is not None:
             query = query.where(OrderTask.status == status)
@@ -49,9 +55,12 @@ class TaskService:
         return tasks, total
 
     async def get_task(self, task_id: UUID) -> OrderTask | None:
-        """Get a single task by ID."""
+        """Get a single task by ID (scoped to merchant)."""
         result = await self.db.execute(
-            select(OrderTask).where(OrderTask.id == task_id)
+            select(OrderTask).where(
+                OrderTask.id == task_id,
+                OrderTask.merchant_id == self.merchant_id,
+            )
         )
         return result.scalar_one_or_none()
 
@@ -59,6 +68,7 @@ class TaskService:
         """Create a new order task."""
         task = OrderTask(
             source_event_id=data.source_event_id,
+            merchant_id=self.merchant_id,
             group_id=data.group_id,
             user_id=data.user_id,
             message_type=data.message_type,
