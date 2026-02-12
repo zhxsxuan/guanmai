@@ -1,0 +1,34 @@
+"""Application configuration using Pydantic Settings."""
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from environment variables."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+    )
+
+    # Application
+    app_name: str = "观麦 AI 智能订单助手"
+    app_version: str = "0.1.0"
+    debug: bool = False
+
+    # Database
+    database_url: str = "postgresql+asyncpg://guanmai:guanmai_dev_2026@localhost:5432/guanmai_order"
+
+    # Redis
+    redis_url: str = "redis://localhost:6379/0"
+
+    # CORS
+    cors_origins: list[str] = ["http://localhost:3000"]
+
+    # Guanmai OpenAPI (预留)
+    guanmai_api_base_url: str = ""
+    guanmai_api_token: str = ""
+
+
+settings = Settings()
