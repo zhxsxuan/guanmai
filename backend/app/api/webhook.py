@@ -1,9 +1,10 @@
 """Webhook API endpoint for receiving WeChat messages."""
 
+import asyncio
 import logging
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,28 +12,16 @@ from app.database import get_db
 from app.models.merchant import GroupBinding
 from app.models.order_task import OrderTask, TaskStatus
 from app.schemas.webhook import WebhookMessage, WebhookResponse
+from app.services.ai_service import parse_order_task
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/webhook", tags=["Webhook"])
 
 
-async def _process_message_async(task_id: str) -> None:
-    """Placeholder for async AI parsing.
-
-    In Phase 2, this will:
-    1. If image → call OCR to extract text
-    2. Call LLM to parse structured order items
-    3. Update order_task with ai_result_json
-    4. Update status to PENDING (ready for human review)
-    """
-    logger.info("TODO: async processing for task %s", task_id)
-
-
 @router.post("/message", response_model=WebhookResponse, status_code=status.HTTP_201_CREATED)
 async def receive_message(
     data: WebhookMessage,
-    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ) -> WebhookResponse:
     """Receive a WeChat message via webhook.
@@ -88,15 +77,15 @@ async def receive_message(
         status=TaskStatus.PENDING,
     )
     db.add(task)
-    await db.flush()
+    await db.commit()
     await db.refresh(task)
 
     task_id_str = str(task.id)
     logger.info("Created task %s for group %s (merchant %s)",
                 task_id_str, data.group_id, binding.merchant_id)
 
-    # ── 4. Async AI parsing (background task) ─────────────────────────
-    background_tasks.add_task(_process_message_async, task_id_str)
+    # ── 4. Fire-and-forget async AI parsing ───────────────────────────
+    asyncio.create_task(parse_order_task(task_id_str))
 
     return WebhookResponse(
         status="accepted",

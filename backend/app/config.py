@@ -30,6 +30,11 @@ class Settings(BaseSettings):
     jwt_secret_key: str = "dev-secret-key-change-in-production"
     jwt_expire_minutes: int = 1440  # 24 hours
 
+    # LLM (OpenAI-compatible API)
+    llm_api_base_url: str = "https://api.deepseek.com/v1"
+    llm_api_key: str = ""
+    llm_model: str = "deepseek-chat"
+
     # Guanmai OpenAPI (预留)
     guanmai_api_base_url: str = ""
     guanmai_api_token: str = ""
