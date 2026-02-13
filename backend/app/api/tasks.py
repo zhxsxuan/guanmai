@@ -30,6 +30,14 @@ def _get_service(
     return TaskService(db, current_user.merchant_id)
 
 
+@router.get("/stats")
+async def get_stats(
+    service: TaskService = Depends(_get_service),
+) -> dict[str, int]:
+    """Get task counts by status for the current merchant's dashboard."""
+    return await service.get_stats()
+
+
 @router.get("", response_model=TaskListResponse)
 async def list_tasks(
     status: TaskStatusEnum | None = Query(None, description="按状态筛选"),

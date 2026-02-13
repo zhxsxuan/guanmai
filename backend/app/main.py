@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.router import api_router
+from app.api.webhook import router as webhook_router
 from app.config import settings
 
 app = FastAPI(
@@ -24,6 +25,7 @@ app.add_middleware(
 
 # Register routes
 app.include_router(api_router)
+app.include_router(webhook_router, prefix="/api/v1")
 
 
 @app.get("/health")

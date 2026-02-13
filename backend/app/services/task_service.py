@@ -25,6 +25,21 @@ class TaskService:
         self.db = db
         self.merchant_id = merchant_id
 
+    async def get_stats(self) -> dict[str, int]:
+        """Get task count grouped by status for the current merchant."""
+        result = await self.db.execute(
+            select(OrderTask.status, func.count(OrderTask.id))
+            .where(OrderTask.merchant_id == self.merchant_id)
+            .group_by(OrderTask.status)
+        )
+        counts = {row[0].value: row[1] for row in result.all()}
+        return {
+            "pending": counts.get("pending", 0),
+            "reviewing": counts.get("reviewing", 0),
+            "done": counts.get("done", 0),
+            "failed": counts.get("failed", 0),
+        }
+
     async def list_tasks(
         self,
         *,

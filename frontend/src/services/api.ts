@@ -107,6 +107,19 @@ export async function fetchMe(): Promise<UserInfo> {
     return apiFetch<UserInfo>('/auth/me');
 }
 
+// ── Dashboard API ────────────────────────────────────────────────────
+
+export interface DashboardStats {
+    pending: number;
+    reviewing: number;
+    done: number;
+    failed: number;
+}
+
+export async function fetchStats(): Promise<DashboardStats> {
+    return apiFetch<DashboardStats>('/tasks/stats');
+}
+
 // ── Task API ─────────────────────────────────────────────────────────
 
 export async function fetchTasks(params?: {
