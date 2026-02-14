@@ -1,7 +1,8 @@
 """AI parsing service: LLM-based structured extraction of order items.
 
 Flow:
-    Text / OCR result → LLM structured extraction → Pre-order JSON
+    Text message  → LLM structured extraction → Pre-order JSON
+    Image message → OCR (pluggable) → text → LLM structured extraction → Pre-order JSON
 
 Output format matches tech spec:
     {
@@ -22,10 +23,11 @@ import logging
 from uuid import UUID
 
 import httpx
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.config import settings
 from app.models.order_task import OrderTask, TaskStatus
+from app.services.ocr_service import get_ocr_provider
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +69,7 @@ async def _call_llm(text: str) -> dict:
     """Call LLM API to parse order text into structured items.
 
     Uses OpenAI-compatible chat completions API.
-    Compatible with: OpenAI, DeepSeek, Moonshot, etc.
+    Compatible with: OpenAI, DeepSeek, Moonshot, xAI, etc.
     """
     if not settings.llm_api_key:
         logger.warning("LLM API key not configured, returning empty result")
@@ -127,9 +129,9 @@ async def parse_order_task(task_id: str) -> None:
 
     This runs as a background task after webhook message reception.
 
-    Steps:
-        1. Load the task from DB
-        2. Get the text to parse (raw_text for text, raw_media_url for images)
+    Flow:
+        1. Load task from DB
+        2. If image → OCR extract text; if text → use raw_text directly
         3. Call LLM for structured extraction
         4. Save ai_result_json to the task
     """
@@ -145,21 +147,35 @@ async def parse_order_task(task_id: str) -> None:
                 logger.error("Task %s not found for AI parsing", task_id)
                 return
 
-            # 2. Determine text to parse
+            # 2. Get text to parse
             text_to_parse = ""
+
             if task.message_type == "text":
                 text_to_parse = task.raw_text or ""
+
             elif task.message_type == "image":
-                # TODO: Call OCR service to extract text from image
-                logger.info("Image OCR not yet implemented for task %s", task_id)
-                text_to_parse = ""
+                media_url = task.raw_media_url or ""
+                if not media_url:
+                    logger.info("No media_url for image task %s", task_id)
+                    return
+
+                # Call pluggable OCR provider
+                ocr = get_ocr_provider()
+                logger.info("Using OCR provider: %s for task %s",
+                            type(ocr).__name__, task_id)
+                text_to_parse = await ocr.extract_text(media_url)
+
+                # Save OCR text back to raw_text for reference
+                if text_to_parse:
+                    task.raw_text = f"[OCR]\n{text_to_parse}"
 
             if not text_to_parse.strip():
                 logger.info("No text to parse for task %s", task_id)
                 return
 
-            # 3. Call LLM
-            logger.info("Starting AI parsing for task %s: '%s'", task_id, text_to_parse[:100])
+            # 3. Call LLM for structured extraction
+            logger.info("Starting AI parsing for task %s: '%s'",
+                        task_id, text_to_parse[:100])
             llm_result = await _call_llm(text_to_parse)
 
             # 4. Build ai_result_json matching ParsedItem schema

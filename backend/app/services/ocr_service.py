@@ -1,0 +1,264 @@
+"""Pluggable OCR service with strategy pattern.
+
+Architecture:
+    Image → OCRProvider.extract_text() → plain text → LLM parsing
+
+Supported providers (configured via OCR_PROVIDER env var):
+    - vision_llm : Use any OpenAI-compatible vision LLM (Grok, GPT-4o, DeepSeek-VL)
+    - paddleocr  : Use PaddleOCR locally (free, best for Chinese)
+    - tencent    : Use Tencent Cloud OCR API
+    - baidu      : Use Baidu Cloud OCR API
+"""
+
+import base64
+import logging
+from abc import ABC, abstractmethod
+
+import httpx
+
+from app.config import settings
+
+logger = logging.getLogger(__name__)
+
+
+# ── Abstract Base Class ──────────────────────────────────────────────
+
+
+class OCRProvider(ABC):
+    """Base class for OCR providers. All providers implement extract_text()."""
+
+    @abstractmethod
+    async def extract_text(self, image_url: str) -> str:
+        """Extract text from an image.
+
+        Args:
+            image_url: URL of the image to process.
+
+        Returns:
+            Extracted text content. Empty string if extraction fails.
+        """
+        ...
+
+    async def _download_as_base64(self, image_url: str) -> tuple[str, str]:
+        """Download image and return (base64_data, media_type).
+
+        This allows OCR to work with any URL including private/internal ones.
+        Retries up to 3 times on transient server errors.
+        """
+        import asyncio as _asyncio
+
+        last_error = None
+        for attempt in range(3):
+            try:
+                async with httpx.AsyncClient(
+                    timeout=30.0, follow_redirects=True, trust_env=False,
+                ) as client:
+                    resp = await client.get(image_url)
+                    resp.raise_for_status()
+
+                content_type = resp.headers.get("content-type", "image/jpeg")
+                if "png" in content_type:
+                    media_type = "image/png"
+                elif "gif" in content_type:
+                    media_type = "image/gif"
+                elif "webp" in content_type:
+                    media_type = "image/webp"
+                else:
+                    media_type = "image/jpeg"
+
+                b64 = base64.b64encode(resp.content).decode()
+                logger.info("Downloaded image: %d bytes, %s", len(resp.content), media_type)
+                return b64, media_type
+
+            except httpx.HTTPStatusError as e:
+                last_error = e
+                logger.error("Image download failed (HTTP %d): %s",
+                             e.response.status_code, e.response.text[:500])
+                if e.response.status_code >= 500 and attempt < 2:
+                    logger.warning("Image download attempt %d failed (HTTP %d), retrying...",
+                                   attempt + 1, e.response.status_code)
+                    await _asyncio.sleep(2)
+                    continue
+                raise
+            except (httpx.ConnectError, httpx.TimeoutException) as e:
+                last_error = e
+                if attempt < 2:
+                    logger.warning("Image download attempt %d failed (%s), retrying...",
+                                   attempt + 1, type(e).__name__)
+                    await _asyncio.sleep(2)
+                    continue
+                raise
+
+        raise last_error  # type: ignore[misc]
+
+
+# ── Vision LLM Provider ─────────────────────────────────────────────
+
+
+class VisionLLMOCR(OCRProvider):
+    """Use an OpenAI-compatible vision LLM for OCR.
+
+    Works with: Grok (xAI), GPT-4o (OpenAI), DeepSeek-VL, Qwen-VL, etc.
+    Downloads image and sends as base64 to work with any URL source.
+    """
+
+    PROMPT = (
+        "请提取这张图片中的全部文字内容。"
+        "只输出识别到的原始文字，不要添加任何解释或格式化。"
+        "如果图片中没有文字，输出空字符串。"
+    )
+
+    async def extract_text(self, image_url: str) -> str:
+        api_key = settings.ocr_api_key or settings.llm_api_key
+        api_base = settings.ocr_api_base_url or settings.llm_api_base_url
+        model = settings.ocr_model or settings.llm_model
+
+        if not api_key:
+            logger.warning("OCR Vision LLM API key not configured")
+            return ""
+
+        # Download image and convert to base64 data URI
+        b64_data, media_type = await self._download_as_base64(image_url)
+        data_uri = f"data:{media_type};base64,{b64_data}"
+
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        }
+
+        payload = {
+            "model": model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": self.PROMPT},
+                        {"type": "image_url", "image_url": {"url": data_uri}},
+                    ],
+                }
+            ],
+            "temperature": 0.1,
+            "max_tokens": 4000,
+        }
+
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            response = await client.post(
+                f"{api_base}/chat/completions",
+                headers=headers,
+                json=payload,
+            )
+            response.raise_for_status()
+            result = response.json()
+
+        text = result["choices"][0]["message"]["content"].strip()
+        logger.info("VisionLLM OCR extracted %d chars", len(text))
+        return text
+
+
+# ── PaddleOCR Provider (stub) ────────────────────────────────────────
+
+
+class PaddleOCRProvider(OCRProvider):
+    """Use PaddleOCR for local Chinese text extraction.
+
+    Requires: pip install paddlepaddle paddleocr
+    First run will download models (~150MB).
+    """
+
+    async def extract_text(self, image_url: str) -> str:
+        try:
+            import tempfile
+
+            from paddleocr import PaddleOCR  # type: ignore[import-untyped]
+
+            # Download image
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                resp = await client.get(image_url)
+                resp.raise_for_status()
+
+            with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as f:
+                f.write(resp.content)
+                tmp_path = f.name
+
+            # Run OCR (PaddleOCR is sync, runs in event loop — ok for background task)
+            ocr = PaddleOCR(use_angle_cls=True, lang="ch", show_log=False)
+            result = ocr.ocr(tmp_path, cls=True)
+
+            # Extract text lines
+            lines = []
+            if result and result[0]:
+                for line in result[0]:
+                    text = line[1][0]  # (text, confidence)
+                    lines.append(text)
+
+            extracted = "\n".join(lines)
+            logger.info("PaddleOCR extracted %d chars from %d lines", len(extracted), len(lines))
+            return extracted
+
+        except ImportError:
+            logger.error("PaddleOCR not installed. Run: pip install paddlepaddle paddleocr")
+            return ""
+        except Exception:
+            logger.exception("PaddleOCR extraction failed")
+            return ""
+
+
+# ── Tencent Cloud OCR Provider (stub) ────────────────────────────────
+
+
+class TencentCloudOCR(OCRProvider):
+    """Use Tencent Cloud OCR API.
+
+    Requires: TENCENT_SECRET_ID and TENCENT_SECRET_KEY in config.
+    Free tier: 1000 calls/month.
+    """
+
+    async def extract_text(self, image_url: str) -> str:
+        # TODO: Implement Tencent Cloud OCR API
+        # https://cloud.tencent.com/document/product/866/33526
+        logger.warning("Tencent Cloud OCR not yet implemented")
+        return ""
+
+
+# ── Baidu Cloud OCR Provider (stub) ──────────────────────────────────
+
+
+class BaiduCloudOCR(OCRProvider):
+    """Use Baidu Cloud OCR API.
+
+    Requires: BAIDU_OCR_API_KEY and BAIDU_OCR_SECRET_KEY in config.
+    Free tier: 1000 calls/month.
+    """
+
+    async def extract_text(self, image_url: str) -> str:
+        # TODO: Implement Baidu Cloud OCR API
+        # https://ai.baidu.com/tech/ocr/general
+        logger.warning("Baidu Cloud OCR not yet implemented")
+        return ""
+
+
+# ── Factory ──────────────────────────────────────────────────────────
+
+_PROVIDERS: dict[str, type[OCRProvider]] = {
+    "vision_llm": VisionLLMOCR,
+    "paddleocr": PaddleOCRProvider,
+    "tencent": TencentCloudOCR,
+    "baidu": BaiduCloudOCR,
+}
+
+
+def get_ocr_provider() -> OCRProvider:
+    """Get the configured OCR provider instance.
+
+    Reads OCR_PROVIDER from config. Defaults to vision_llm.
+    """
+    provider_name = settings.ocr_provider
+    provider_class = _PROVIDERS.get(provider_name)
+    if provider_class is None:
+        logger.warning(
+            "Unknown OCR provider '%s', falling back to vision_llm. Available: %s",
+            provider_name,
+            list(_PROVIDERS.keys()),
+        )
+        provider_class = VisionLLMOCR
+    return provider_class()

@@ -1,7 +1,10 @@
 """FastAPI application entry point."""
 
+import os
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from app.api.router import api_router
 from app.api.webhook import router as webhook_router
@@ -27,8 +30,14 @@ app.add_middleware(
 app.include_router(api_router)
 app.include_router(webhook_router, prefix="/api/v1")
 
+# Static files (for serving uploaded images, test images, etc.)
+_static_dir = os.path.join(os.path.dirname(__file__), "..", "static")
+os.makedirs(_static_dir, exist_ok=True)
+app.mount("/static", StaticFiles(directory=_static_dir), name="static")
+
 
 @app.get("/health")
 async def health_check() -> dict[str, str]:
     """Health check endpoint."""
     return {"status": "ok", "version": settings.app_version}
+

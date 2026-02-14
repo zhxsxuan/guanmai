@@ -30,10 +30,17 @@ class Settings(BaseSettings):
     jwt_secret_key: str = "dev-secret-key-change-in-production"
     jwt_expire_minutes: int = 1440  # 24 hours
 
-    # LLM (OpenAI-compatible API)
+    # LLM (OpenAI-compatible API — for text parsing)
     llm_api_base_url: str = "https://api.deepseek.com/v1"
     llm_api_key: str = ""
     llm_model: str = "deepseek-chat"
+
+    # OCR (pluggable: vision_llm | paddleocr | tencent | baidu)
+    ocr_provider: str = "vision_llm"
+    # Vision LLM OCR settings (defaults to same as LLM if empty)
+    ocr_api_base_url: str = ""  # Falls back to llm_api_base_url
+    ocr_api_key: str = ""       # Falls back to llm_api_key
+    ocr_model: str = ""         # Falls back to llm_model
 
     # Guanmai OpenAPI (预留)
     guanmai_api_base_url: str = ""
