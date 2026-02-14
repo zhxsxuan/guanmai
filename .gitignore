@@ -45,3 +45,6 @@ htmlcov/
 *.bak
 prd_content.txt
 tech_spec_content.txt
+
+# Static files (generated)
+backend/static/images/
