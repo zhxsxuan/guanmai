@@ -231,7 +231,11 @@ export default function TaskDetailPage() {
                         {task.raw_media_url && (
                             <>
                                 <Divider plain>原始图片</Divider>
-                                <Image src={task.raw_media_url} alt="原始图片" style={{ maxWidth: '100%' }} />
+                                <Image
+                                    src={task.raw_media_url.startsWith('/') ? `http://localhost:8000${task.raw_media_url}` : task.raw_media_url}
+                                    alt="原始图片"
+                                    style={{ maxWidth: '100%' }}
+                                />
                             </>
                         )}
 

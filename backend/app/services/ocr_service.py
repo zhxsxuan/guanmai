@@ -92,6 +92,55 @@ class OCRProvider(ABC):
         raise last_error  # type: ignore[misc]
 
 
+# ── Standalone download helper (used by ai_service for image save) ──
+
+
+async def _download_image_bytes(image_url: str) -> tuple[bytes, str]:
+    """Download image and return (raw_bytes, media_type).
+
+    Standalone function so ai_service can save the image locally
+    without going through an OCR provider instance.
+    """
+    import asyncio as _asyncio
+
+    last_error = None
+    for attempt in range(3):
+        try:
+            async with httpx.AsyncClient(
+                timeout=30.0, follow_redirects=True, trust_env=False,
+            ) as client:
+                resp = await client.get(image_url)
+                resp.raise_for_status()
+
+            content_type = resp.headers.get("content-type", "image/jpeg")
+            if "png" in content_type:
+                media_type = "image/png"
+            elif "gif" in content_type:
+                media_type = "image/gif"
+            elif "webp" in content_type:
+                media_type = "image/webp"
+            else:
+                media_type = "image/jpeg"
+
+            logger.info("Downloaded image: %d bytes, %s", len(resp.content), media_type)
+            return resp.content, media_type
+
+        except httpx.HTTPStatusError as e:
+            last_error = e
+            if e.response.status_code >= 500 and attempt < 2:
+                await _asyncio.sleep(2)
+                continue
+            raise
+        except (httpx.ConnectError, httpx.TimeoutException) as e:
+            last_error = e
+            if attempt < 2:
+                await _asyncio.sleep(2)
+                continue
+            raise
+
+    raise last_error  # type: ignore[misc]
+
+
 # ── Vision LLM Provider ─────────────────────────────────────────────
 
 
@@ -152,6 +201,52 @@ class VisionLLMOCR(OCRProvider):
 
         text = result["choices"][0]["message"]["content"].strip()
         logger.info("VisionLLM OCR extracted %d chars", len(text))
+        return text
+
+    async def extract_text_from_bytes(self, img_bytes: bytes, media_type: str) -> str:
+        """Extract text from already-downloaded image bytes (avoids re-download)."""
+        api_key = settings.ocr_api_key or settings.llm_api_key
+        api_base = settings.ocr_api_base_url or settings.llm_api_base_url
+        model = settings.ocr_model or settings.llm_model
+
+        if not api_key:
+            logger.warning("OCR Vision LLM API key not configured")
+            return ""
+
+        b64_data = base64.b64encode(img_bytes).decode()
+        data_uri = f"data:{media_type};base64,{b64_data}"
+
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        }
+
+        payload = {
+            "model": model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": self.PROMPT},
+                        {"type": "image_url", "image_url": {"url": data_uri}},
+                    ],
+                }
+            ],
+            "temperature": 0.1,
+            "max_tokens": 4000,
+        }
+
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            response = await client.post(
+                f"{api_base}/chat/completions",
+                headers=headers,
+                json=payload,
+            )
+            response.raise_for_status()
+            result = response.json()
+
+        text = result["choices"][0]["message"]["content"].strip()
+        logger.info("VisionLLM OCR (from bytes) extracted %d chars", len(text))
         return text
 
 

@@ -159,11 +159,25 @@ async def parse_order_task(task_id: str) -> None:
                     logger.info("No media_url for image task %s", task_id)
                     return
 
-                # Call pluggable OCR provider
+                # Download and save a local copy for frontend display
+                import os
+                from app.services.ocr_service import _download_image_bytes
+                img_bytes, media_type = await _download_image_bytes(media_url)
+                ext = {"image/png": ".png", "image/gif": ".gif", "image/webp": ".webp"}.get(media_type, ".jpg")
+                img_dir = os.path.join(os.path.dirname(__file__), "..", "..", "static", "images")
+                os.makedirs(img_dir, exist_ok=True)
+                img_filename = f"{task_id}{ext}"
+                img_path = os.path.join(img_dir, img_filename)
+                with open(img_path, "wb") as f:
+                    f.write(img_bytes)
+                task.raw_media_url = f"/static/images/{img_filename}"
+                logger.info("Saved image to %s", img_path)
+
+                # Call pluggable OCR provider (pass raw bytes to avoid re-download)
                 ocr = get_ocr_provider()
                 logger.info("Using OCR provider: %s for task %s",
                             type(ocr).__name__, task_id)
-                text_to_parse = await ocr.extract_text(media_url)
+                text_to_parse = await ocr.extract_text_from_bytes(img_bytes, media_type)
 
                 # Save OCR text back to raw_text for reference
                 if text_to_parse:
