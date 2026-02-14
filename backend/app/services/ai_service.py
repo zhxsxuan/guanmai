@@ -185,18 +185,22 @@ async def parse_order_task(task_id: str) -> None:
                     "raw_name": item.get("raw_name", ""),
                     "quantity": item.get("quantity"),
                     "unit": item.get("unit"),
-                    "suggest_sku_id": None,  # SKU matching is a separate phase
+                    "suggest_sku_id": None,
                     "suggest_sku_name": None,
-                    "confidence": 0.85,  # Default confidence for LLM extraction
+                    "confidence": 0.0,
                     "note": item.get("note"),
                 })
+
+            # 5. SKU matching — fill in suggest_sku_id / name / confidence
+            from app.services.sku_service import match_items as sku_match
+            items = await sku_match(db, items)
 
             ai_result = {
                 "items": items,
                 "raw_text": text_to_parse,
             }
 
-            # 5. Update task
+            # 6. Update task
             task.ai_result_json = ai_result
             await db.commit()
 

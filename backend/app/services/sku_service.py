@@ -1,0 +1,175 @@
+"""SKU matching service: 3-layer matching algorithm.
+
+Matching priority:
+    1. Exact match   — raw_name equals SKU name or alias         → confidence 0.95
+    2. Contains match — raw_name contains or is contained by SKU → confidence 0.80
+    3. Edit distance  — Levenshtein similarity above threshold    → confidence 0.5-0.75
+
+Below threshold (default 0.7) → marked for human review.
+"""
+
+import logging
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.sku import SKUCache
+
+logger = logging.getLogger(__name__)
+
+
+# ── Levenshtein distance (pure Python, no extra deps) ────────────────
+
+def _levenshtein(s1: str, s2: str) -> int:
+    """Compute Levenshtein edit distance between two strings."""
+    if len(s1) < len(s2):
+        return _levenshtein(s2, s1)
+    if len(s2) == 0:
+        return len(s1)
+
+    prev_row = list(range(len(s2) + 1))
+    for i, c1 in enumerate(s1):
+        curr_row = [i + 1]
+        for j, c2 in enumerate(s2):
+            # insertion, deletion, substitution
+            curr_row.append(min(
+                prev_row[j + 1] + 1,
+                curr_row[j] + 1,
+                prev_row[j] + (0 if c1 == c2 else 1),
+            ))
+        prev_row = curr_row
+    return prev_row[-1]
+
+
+def _similarity(s1: str, s2: str) -> float:
+    """String similarity: 1.0 = identical, 0.0 = completely different."""
+    if not s1 or not s2:
+        return 0.0
+    max_len = max(len(s1), len(s2))
+    dist = _levenshtein(s1, s2)
+    return 1.0 - dist / max_len
+
+
+# ── SKU matching ─────────────────────────────────────────────────────
+
+class SKUMatcher:
+    """Match raw product names to SKU catalog entries."""
+
+    def __init__(self, skus: list[SKUCache]):
+        """Build index from SKU list for fast matching."""
+        self._skus = skus
+        # Build name → SKU lookup (lowercase for case-insensitive matching)
+        self._exact: dict[str, SKUCache] = {}
+        for sku in skus:
+            self._exact[sku.name.strip().lower()] = sku
+            for alias in (sku.aliases or []):
+                if alias:
+                    self._exact[alias.strip().lower()] = sku
+
+    def match(self, raw_name: str) -> dict[str, Any]:
+        """Match a raw product name to a SKU.
+
+        Returns dict with:
+            gm_sku_id: str | None
+            sku_name: str | None
+            confidence: float  (0.0 - 1.0)
+        """
+        if not raw_name or not self._skus:
+            return {"gm_sku_id": None, "sku_name": None, "confidence": 0.0}
+
+        query = raw_name.strip().lower()
+
+        # Layer 1: Exact match (name or alias)
+        if query in self._exact:
+            sku = self._exact[query]
+            return {
+                "gm_sku_id": sku.gm_sku_id,
+                "sku_name": sku.name,
+                "confidence": 0.95,
+            }
+
+        # Layer 2: Contains match
+        best_contains: SKUCache | None = None
+        best_contains_score = 0.0
+        for sku in self._skus:
+            names = [sku.name.strip().lower()] + [
+                a.strip().lower() for a in (sku.aliases or []) if a
+            ]
+            for name in names:
+                if query in name or name in query:
+                    # Prefer longer overlap
+                    overlap = min(len(query), len(name)) / max(len(query), len(name))
+                    score = 0.75 + 0.05 * overlap  # 0.75 - 0.80
+                    if score > best_contains_score:
+                        best_contains = sku
+                        best_contains_score = score
+
+        if best_contains and best_contains_score >= 0.75:
+            return {
+                "gm_sku_id": best_contains.gm_sku_id,
+                "sku_name": best_contains.name,
+                "confidence": round(best_contains_score, 2),
+            }
+
+        # Layer 3: Edit distance
+        best_edit: SKUCache | None = None
+        best_edit_sim = 0.0
+        for sku in self._skus:
+            names = [sku.name.strip().lower()] + [
+                a.strip().lower() for a in (sku.aliases or []) if a
+            ]
+            for name in names:
+                sim = _similarity(query, name)
+                if sim > best_edit_sim:
+                    best_edit = sku
+                    best_edit_sim = sim
+
+        if best_edit and best_edit_sim >= 0.4:
+            # Map similarity 0.4-1.0 → confidence 0.5-0.75
+            confidence = 0.5 + (best_edit_sim - 0.4) * (0.25 / 0.6)
+            return {
+                "gm_sku_id": best_edit.gm_sku_id,
+                "sku_name": best_edit.name,
+                "confidence": round(min(confidence, 0.75), 2),
+            }
+
+        # No match
+        return {"gm_sku_id": None, "sku_name": None, "confidence": 0.0}
+
+
+async def load_sku_catalog(db: AsyncSession) -> list[SKUCache]:
+    """Load all active SKUs from the local cache."""
+    result = await db.execute(
+        select(SKUCache).where(SKUCache.is_active.is_(True))
+    )
+    return list(result.scalars().all())
+
+
+async def match_items(
+    db: AsyncSession,
+    items: list[dict],
+) -> list[dict]:
+    """Match a list of parsed items to SKUs.
+
+    Modifies items in-place, filling in suggest_sku_id, suggest_sku_name,
+    and confidence.
+    """
+    skus = await load_sku_catalog(db)
+    if not skus:
+        logger.warning("No SKUs in cache — skipping matching")
+        return items
+
+    matcher = SKUMatcher(skus)
+    matched_count = 0
+    for item in items:
+        raw_name = item.get("raw_name", "")
+        result = matcher.match(raw_name)
+        item["suggest_sku_id"] = result["gm_sku_id"]
+        item["suggest_sku_name"] = result["sku_name"]
+        item["confidence"] = result["confidence"]
+        if result["gm_sku_id"]:
+            matched_count += 1
+
+    logger.info("SKU matching: %d/%d items matched", matched_count, len(items))
+    return items

@@ -42,9 +42,12 @@ class Settings(BaseSettings):
     ocr_api_key: str = ""       # Falls back to llm_api_key
     ocr_model: str = ""         # Falls back to llm_model
 
-    # Guanmai OpenAPI (预留)
-    guanmai_api_base_url: str = ""
-    guanmai_api_token: str = ""
+    # Guanmai OpenAPI
+    gm_appid: str = ""
+    gm_secret: str = ""
+
+    # SKU matching
+    sku_match_threshold: float = 0.7  # Below this → needs human review
 
 
 settings = Settings()

@@ -2,5 +2,6 @@
 
 from app.models.order_task import Base, OrderTask, TaskStatus
 from app.models.merchant import GroupBinding, Merchant, User, UserRole
+from app.models.sku import SKUCache
 
-__all__ = ["Base", "GroupBinding", "Merchant", "OrderTask", "TaskStatus", "User", "UserRole"]
+__all__ = ["Base", "GroupBinding", "Merchant", "OrderTask", "SKUCache", "TaskStatus", "User", "UserRole"]
