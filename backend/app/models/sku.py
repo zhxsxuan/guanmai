@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Index, String, Text, text
+from sqlalchemy import Boolean, DateTime, Float, Index, Integer, String, Text, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -43,26 +43,62 @@ class SKUCache(Base):
         server_default=text("'[]'::jsonb"),
         comment="别名列表",
     )
+    # ── 观麦 API 完整字段 ──────────────────────────────────────────────
+    spu_id: Mapped[str | None] = mapped_column(
+        String(100), nullable=True, comment="SPU ID",
+    )
     category_1: Mapped[str | None] = mapped_column(
-        String(100),
-        nullable=True,
-        comment="一级分类",
+        String(100), nullable=True, comment="一级分类 ID",
     )
     category_2: Mapped[str | None] = mapped_column(
-        String(100),
-        nullable=True,
-        comment="二级分类",
+        String(100), nullable=True, comment="二级分类 ID",
+    )
+    pinlei_id: Mapped[str | None] = mapped_column(
+        String(100), nullable=True, comment="品类 ID",
     )
     std_unit: Mapped[str | None] = mapped_column(
-        String(50),
-        nullable=True,
-        comment="标准单位",
+        String(50), nullable=True, comment="标准单位",
+    )
+    sale_unit: Mapped[str | None] = mapped_column(
+        String(50), nullable=True, comment="销售单位",
+    )
+    sale_ratio: Mapped[float | None] = mapped_column(
+        Float, nullable=True, comment="销售比例（销售单位/标准单位）",
+    )
+    sale_price: Mapped[float | None] = mapped_column(
+        Float, nullable=True, comment="销售单价",
+    )
+    std_sale_price: Mapped[float | None] = mapped_column(
+        Float, nullable=True, comment="标准销售单价",
+    )
+    salemenu_id: Mapped[str | None] = mapped_column(
+        String(100), nullable=True, comment="报价单 ID",
+    )
+    spec_id: Mapped[str | None] = mapped_column(
+        String(100), nullable=True, comment="规格 ID",
+    )
+    state: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, comment="观麦状态 (1=启用)",
+    )
+    weighing: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, comment="是否称重 (1=是)",
+    )
+    is_price_timing: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, comment="是否时价 (0=否 1=是)",
+    )
+    sale_num_least: Mapped[float | None] = mapped_column(
+        Float, nullable=True, comment="最低起订量",
+    )
+    origin_place: Mapped[str | None] = mapped_column(
+        String(255), nullable=True, comment="产地",
+    )
+    image_url: Mapped[str | None] = mapped_column(
+        Text, nullable=True, comment="商品图片 URL",
     )
     description: Mapped[str | None] = mapped_column(
-        Text,
-        nullable=True,
-        comment="商品备注",
+        Text, nullable=True, comment="商品备注",
     )
+    # ── 系统字段 ─────────────────────────────────────────────────────
     is_active: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,
