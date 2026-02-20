@@ -120,6 +120,8 @@ async def list_group_bindings(
             id=b.id,
             wx_group_id=b.wx_group_id,
             wx_group_name=b.wx_group_name,
+            gm_customer_id=b.gm_customer_id,
+            gm_customer_name=b.gm_customer_name,
             created_at=b.created_at.isoformat(),
         )
         for b in bindings
@@ -149,6 +151,8 @@ async def create_group_binding(
         merchant_id=current_user.merchant_id,
         wx_group_id=data.wx_group_id,
         wx_group_name=data.wx_group_name,
+        gm_customer_id=data.gm_customer_id,
+        gm_customer_name=data.gm_customer_name,
     )
     db.add(binding)
     await db.flush()
@@ -158,6 +162,8 @@ async def create_group_binding(
         id=binding.id,
         wx_group_id=binding.wx_group_id,
         wx_group_name=binding.wx_group_name,
+        gm_customer_id=binding.gm_customer_id,
+        gm_customer_name=binding.gm_customer_name,
         created_at=binding.created_at.isoformat(),
     )
 

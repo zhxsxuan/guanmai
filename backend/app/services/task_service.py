@@ -1,5 +1,6 @@
 """Task service: business logic for order task CRUD and confirmation."""
-
+import logging
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -36,6 +37,7 @@ class TaskService:
         return {
             "pending": counts.get("pending", 0),
             "reviewing": counts.get("reviewing", 0),
+            "submitted": counts.get("submitted", 0),
             "done": counts.get("done", 0),
             "failed": counts.get("failed", 0),
         }
@@ -115,20 +117,93 @@ class TaskService:
         return task
 
     async def confirm_task(self, task_id: UUID, data: TaskConfirm) -> OrderTask | None:
-        """Confirm and finalize task — save human result, mark as done.
+        """Confirm and finalize task — save human result, call Guanmai API.
 
-        In the future, this will also call the Guanmai OpenAPI to create the order.
+        Flow:
+            1. Save human-edited result
+            2. Look up customer_id from GroupBinding
+            3. Assemble products list
+            4. Compute receive times (from request, AI result, or defaults)
+            5. Call Guanmai order/create API
+            6. Record openapi_order_id + mark SUBMITTED
         """
         task = await self.get_task(task_id)
         if task is None:
             return None
 
-        # Save human-edited result
+        # 1. Save human-edited result
         task.human_result_json = data.human_result.model_dump()  # type: ignore[assignment]
 
-        # TODO: Call Guanmai OpenAPI to create order here
-        # For now, just mark as done
-        task.status = TaskStatus.DONE
+        # 2. Look up customer_id from GroupBinding
+        from app.models.merchant import GroupBinding
+
+        binding_result = await self.db.execute(
+            select(GroupBinding).where(GroupBinding.wx_group_id == task.group_id)
+        )
+        binding = binding_result.scalar_one_or_none()
+        customer_id = binding.gm_customer_id if binding else None
+
+        if not customer_id:
+            task.status = TaskStatus.FAILED
+            task.error_message = "该群未绑定观麦客户 ID，请在设置页面配置"
+            await self.db.flush()
+            await self.db.refresh(task)
+            return task
+
+        # 3. Assemble products
+        products = [
+            {"sku_id": item.sku_id, "amount": str(item.quantity)}
+            for item in data.human_result.items
+        ]
+
+        # 4. Compute receive times
+        receive_begin = data.receive_begin_time
+        receive_end = data.receive_end_time
+
+        if not receive_begin or not receive_end:
+            # Try AI-extracted date, fallback to next day
+            ai_date = None
+            if task.ai_result_json and isinstance(task.ai_result_json, dict):
+                ai_date = task.ai_result_json.get("receive_date")
+
+            if ai_date:
+                target_date = ai_date
+            else:
+                from datetime import timedelta
+                target_date = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+
+            receive_begin = receive_begin or f"{target_date} 06:00:00"
+            receive_end = receive_end or f"{target_date} 22:00:00"
+
+        # 5. Call Guanmai API
+        try:
+            from app.services.guanmai_client import get_guanmai_client
+
+            client = get_guanmai_client()
+            if not client.is_configured:
+                task.status = TaskStatus.FAILED
+                task.error_message = "观麦 API 未配置 (GM_APPID / GM_SECRET)"
+                await self.db.flush()
+                await self.db.refresh(task)
+                return task
+
+            result = await client.create_order(
+                customer_id=customer_id,
+                products=products,
+                receive_begin_time=receive_begin,
+                receive_end_time=receive_end,
+            )
+
+            # 6. Record order ID + mark SUBMITTED
+            order_data = result.get("data", {})
+            order_id = order_data.get("id") or order_data.get("order_id")
+            task.openapi_order_id = str(order_id) if order_id else None
+            task.status = TaskStatus.SUBMITTED
+
+        except Exception as e:
+            logger.exception("Guanmai order creation failed for task %s", task_id)
+            task.status = TaskStatus.FAILED
+            task.error_message = f"观麦下单失败: {e!s}"
 
         await self.db.flush()
         await self.db.refresh(task)

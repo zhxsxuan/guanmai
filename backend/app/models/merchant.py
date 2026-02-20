@@ -142,6 +142,12 @@ class GroupBinding(Base):
         String(255), nullable=False, default="", server_default=text("''"),
         comment="微信群名称",
     )
+    gm_customer_id: Mapped[str | None] = mapped_column(
+        String(100), nullable=True, comment="观麦客户 ID (sid)",
+    )
+    gm_customer_name: Mapped[str | None] = mapped_column(
+        String(255), nullable=True, comment="客户名称",
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

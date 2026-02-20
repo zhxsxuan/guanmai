@@ -123,6 +123,8 @@ export default function SettingsPage() {
     const [grpForm] = Form.useForm<{
         wx_group_id: string;
         wx_group_name: string;
+        gm_customer_id?: string;
+        gm_customer_name?: string;
     }>();
 
     const loadGroups = useCallback(async () => {
@@ -166,6 +168,8 @@ export default function SettingsPage() {
     const groupColumns: ColumnsType<GroupBindingInfo> = [
         { title: '微信群 ID', dataIndex: 'wx_group_id', key: 'wx_group_id', ellipsis: true },
         { title: '群名称', dataIndex: 'wx_group_name', key: 'wx_group_name' },
+        { title: '客户 ID', dataIndex: 'gm_customer_id', key: 'gm_customer_id', render: (v: string) => v || '-' },
+        { title: '客户名称', dataIndex: 'gm_customer_name', key: 'gm_customer_name', render: (v: string) => v || '-' },
         {
             title: '操作',
             key: 'action',
@@ -274,6 +278,12 @@ export default function SettingsPage() {
                     </Form.Item>
                     <Form.Item name="wx_group_name" label="群名称">
                         <Input placeholder="方便辨认（可选）" />
+                    </Form.Item>
+                    <Form.Item name="gm_customer_id" label="观麦客户 ID">
+                        <Input placeholder="观麦系统中的客户 sid（可选）" />
+                    </Form.Item>
+                    <Form.Item name="gm_customer_name" label="客户名称">
+                        <Input placeholder="客户名称，方便辨认（可选）" />
                     </Form.Item>
                 </Form>
             </Modal>

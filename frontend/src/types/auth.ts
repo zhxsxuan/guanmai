@@ -46,11 +46,15 @@ export interface OperatorInfo {
 export interface GroupBindingCreateRequest {
     wx_group_id: string;
     wx_group_name: string;
+    gm_customer_id?: string;
+    gm_customer_name?: string;
 }
 
 export interface GroupBindingInfo {
     id: string;
     wx_group_id: string;
     wx_group_name: string;
+    gm_customer_id?: string;
+    gm_customer_name?: string;
     created_at: string;
 }

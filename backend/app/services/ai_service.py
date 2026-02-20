@@ -45,7 +45,9 @@ SYSTEM_PROMPT = """你是一个专业的订单解析助手。你的任务是从�
       "unit": "单位（斤/公斤/个/箱/份等，无法判断时填 null）",
       "note": "备注信息（如有）"
     }
-  ]
+  ],
+  "receive_time": "消息中提到的收货/送达时间的原始表述（如有）",
+  "receive_date": "推算出的具体收货日期，格式 YYYY-MM-DD（如有）"
 }
 
 # 处理规则
@@ -56,24 +58,65 @@ SYSTEM_PROMPT = """你是一个专业的订单解析助手。你的任务是从�
 5. 如果消息不是订购内容（比如聊天、表情包），返回 {"items": []}
 6. 遇到 "×" "x" "*" 都应解读为乘号，表示数量
 7. 保留原始名称，不要修改或标准化商品名
+
+# 收货时间提取规则
+1. 如果消息提到收货/送达时间，提取原始表述到 receive_time
+2. 根据今天日期推算具体日期填入 receive_date
+3. "明天" → 今天+1天; "后天" → 今天+2天; "周五" → 最近的周五
+4. 如果没有提到时间，receive_time 和 receive_date 都填 null
+5. 例："明天要 白菜50斤" → receive_time: "明天", receive_date: "2026-02-20"
+
+# 上下文感知
+当提供了用户的近期聊天记录时，你可以参考这些信息来辅助理解订单：
+- 如果用户之前询问过某商品，下单时可能指的就是那个商品
+- 如果用户说"和上次一样"或"再来一次"，参考最近的订单内容
+- 如果用户说"改成X斤"或"那个不要了"，结合上文理解
+- 聊天记录仅作参考，最终以当前消息的实际内容为准
 """
 
-USER_PROMPT_TEMPLATE = """请从以下消息中提取订购商品信息：
+CONTEXT_TEMPLATE = """# 该用户近期的聊天记录（仅供参考）
+{context}
+
+# 当前需要解析的订单消息
+{text}"""
+
+NO_CONTEXT_TEMPLATE = """请从以下消息中提取订购商品信息：
 
 {text}"""
 
 # ── LLM Client ───────────────────────────────────────────────────────
 
 
-async def _call_llm(text: str) -> dict:
+def _format_context(chat_history: list[dict]) -> str:
+    """Format Dify chat history into readable text for the LLM."""
+    lines = []
+    for msg in chat_history:
+        role = "用户" if msg["role"] == "user" else "机器人"
+        lines.append(f"{role}: {msg['content']}")
+    return "\n".join(lines)
+
+
+async def _call_llm(
+    text: str, chat_context: list[dict] | None = None
+) -> dict:
     """Call LLM API to parse order text into structured items.
 
-    Uses OpenAI-compatible chat completions API.
-    Compatible with: OpenAI, DeepSeek, Moonshot, xAI, etc.
+    Args:
+        text: The order message text to parse.
+        chat_context: Optional list of prior chat messages from Dify,
+            each with 'role' and 'content' keys.
     """
     if not settings.llm_api_key:
         logger.warning("LLM API key not configured, returning empty result")
         return {"items": []}
+
+    # Build user prompt with or without context
+    if chat_context:
+        context_str = _format_context(chat_context)
+        user_content = CONTEXT_TEMPLATE.format(context=context_str, text=text)
+        logger.info("LLM call with %d context messages", len(chat_context))
+    else:
+        user_content = NO_CONTEXT_TEMPLATE.format(text=text)
 
     headers = {
         "Content-Type": "application/json",
@@ -84,9 +127,9 @@ async def _call_llm(text: str) -> dict:
         "model": settings.llm_model,
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": USER_PROMPT_TEMPLATE.format(text=text)},
+            {"role": "user", "content": user_content},
         ],
-        "temperature": 0.1,  # Low temperature for consistent structured output
+        "temperature": 0.1,
         "max_tokens": 2000,
     }
 
@@ -187,10 +230,27 @@ async def parse_order_task(task_id: str) -> None:
                 logger.info("No text to parse for task %s", task_id)
                 return
 
-            # 3. Call LLM for structured extraction
+            # 3. Call AI for structured extraction
             logger.info("Starting AI parsing for task %s: '%s'",
                         task_id, text_to_parse[:100])
-            llm_result = await _call_llm(text_to_parse)
+
+            # Fetch Dify chat context if enabled
+            chat_context = None
+            if settings.use_dify and settings.dify_api_key:
+                try:
+                    from app.services.dify_client import get_dify_client
+                    dify = get_dify_client()
+                    chat_context = await dify.get_user_context(
+                        user_id=task.user_id,
+                        max_messages=20,
+                    )
+                except Exception:
+                    logger.exception(
+                        "Failed to fetch Dify context for task %s", task_id
+                    )
+
+            # Call our LLM (with optional Dify context)
+            llm_result = await _call_llm(text_to_parse, chat_context)
 
             # 4. Build ai_result_json matching ParsedItem schema
             items = []
@@ -206,12 +266,29 @@ async def parse_order_task(task_id: str) -> None:
                 })
 
             # 5. SKU matching — fill in suggest_sku_id / name / confidence
+            #    Resolve customer_id from group binding for scoped matching
+            from app.models.merchant import GroupBinding
             from app.services.sku_service import match_items as sku_match
-            items = await sku_match(db, items)
+
+            customer_id = None
+            binding_result = await db.execute(
+                select(GroupBinding).where(
+                    GroupBinding.wx_group_id == task.group_id
+                )
+            )
+            binding = binding_result.scalar_one_or_none()
+            if binding and binding.gm_customer_id:
+                customer_id = binding.gm_customer_id
+                logger.info("Task %s: matching SKUs for customer %s",
+                            task_id, customer_id)
+
+            items = await sku_match(db, items, customer_id=customer_id)
 
             ai_result = {
                 "items": items,
                 "raw_text": text_to_parse,
+                "receive_time": llm_result.get("receive_time"),
+                "receive_date": llm_result.get("receive_date"),
             }
 
             # 6. Update task

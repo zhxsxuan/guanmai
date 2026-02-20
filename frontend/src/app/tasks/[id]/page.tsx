@@ -38,6 +38,7 @@ const { Title, Text } = Typography;
 const STATUS_TAG_CONFIG: Record<TaskStatus, { color: string; label: string }> = {
     [TaskStatus.PENDING]: { color: 'gold', label: '待审核' },
     [TaskStatus.REVIEWING]: { color: 'blue', label: '审核中' },
+    [TaskStatus.SUBMITTED]: { color: 'cyan', label: '已下单' },
     [TaskStatus.DONE]: { color: 'green', label: '已完成' },
     [TaskStatus.FAILED]: { color: 'red', label: '失败' },
 };
@@ -117,11 +118,26 @@ export default function TaskDetailPage() {
         }
         setSubmitting(true);
         try {
+            // Build receive times from AI result or defaults
+            const aiDate = task?.ai_result_json?.receive_date;
+            let targetDate = aiDate;
+            if (!targetDate) {
+                const tomorrow = new Date();
+                tomorrow.setDate(tomorrow.getDate() + 1);
+                targetDate = tomorrow.toISOString().split('T')[0];
+            }
+
             const result = await confirmTask(taskId, {
                 human_result: { items: editItems },
+                receive_begin_time: `${targetDate} 06:00:00`,
+                receive_end_time: `${targetDate} 22:00:00`,
             });
             setTask(result);
-            void message.success('下单成功！');
+            if (result.status === TaskStatus.SUBMITTED) {
+                void message.success(`下单成功！订单号: ${result.openapi_order_id || '-'}`);
+            } else if (result.status === TaskStatus.FAILED) {
+                void message.error(result.error_message || '下单失败');
+            }
         } catch (err) {
             const errorMsg = err instanceof Error ? err.message : '下单失败';
             void message.error(errorMsg);
@@ -209,6 +225,26 @@ export default function TaskDetailPage() {
                             <Descriptions.Item label="创建时间">
                                 {dayjs(task.created_at).format('YYYY-MM-DD HH:mm:ss')}
                             </Descriptions.Item>
+                            {task.ai_result_json?.receive_time && (
+                                <Descriptions.Item label="AI 识别收货时间">
+                                    {task.ai_result_json.receive_time}
+                                    {task.ai_result_json.receive_date && (
+                                        <Tag color="blue" style={{ marginLeft: 8 }}>
+                                            {task.ai_result_json.receive_date}
+                                        </Tag>
+                                    )}
+                                </Descriptions.Item>
+                            )}
+                            {task.openapi_order_id && (
+                                <Descriptions.Item label="观麦订单号">
+                                    <Text code copyable>{task.openapi_order_id}</Text>
+                                </Descriptions.Item>
+                            )}
+                            {task.error_message && (
+                                <Descriptions.Item label="错误信息">
+                                    <Text type="danger">{task.error_message}</Text>
+                                </Descriptions.Item>
+                            )}
                         </Descriptions>
 
                         {task.raw_text && (

@@ -27,6 +27,8 @@ class AIParseResult(BaseModel):
 
     items: list[ParsedItem] = Field(default_factory=list)
     raw_text: str = Field("", description="OCR/原始文本")
+    receive_time: str | None = Field(None, description="AI 提取的收货时间原始表述")
+    receive_date: str | None = Field(None, description="AI 推算的收货日期 (YYYY-MM-DD)")
 
 
 # ── Human Edit Result (人工修正) ──────────────────────────────────────
@@ -56,6 +58,7 @@ class TaskStatusEnum(str, Enum):
 
     PENDING = "pending"
     REVIEWING = "reviewing"
+    SUBMITTED = "submitted"
     DONE = "done"
     FAILED = "failed"
 
@@ -86,6 +89,8 @@ class TaskConfirm(BaseModel):
     """Request body to confirm and place the order."""
 
     human_result: HumanEditResult = Field(..., description="最终确认的订单商品")
+    receive_begin_time: str | None = Field(None, description="收货开始时间 (YYYY-MM-DD HH:MM:SS)")
+    receive_end_time: str | None = Field(None, description="收货截止时间 (YYYY-MM-DD HH:MM:SS)")
 
 
 # ── Response Schemas ────────────────────────────────────────────────

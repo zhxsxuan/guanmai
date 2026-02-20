@@ -129,8 +129,15 @@ async def match_names(
 
 
 @router.post("/sync", response_model=SyncResult)
-async def sync_from_guanmai(db: AsyncSession = Depends(get_db)):
-    """Sync SKU catalog from Guanmai OpenAPI."""
+async def sync_from_guanmai(
+    customer_id: str = Query("", description="观麦客户 ID (sid); 留空=全局同步"),
+    db: AsyncSession = Depends(get_db),
+):
+    """Sync SKU catalog from Guanmai OpenAPI.
+
+    If customer_id is provided, only syncs SKUs from that customer's
+    price list and tags them with gm_customer_id for scoped matching.
+    """
     from app.services.guanmai_client import get_guanmai_client
     from datetime import datetime, timezone
 
@@ -138,7 +145,10 @@ async def sync_from_guanmai(db: AsyncSession = Depends(get_db)):
     if not client.is_configured:
         raise HTTPException(400, "Guanmai API credentials not configured (GM_APPID / GM_SECRET)")
 
-    gm_skus = await client.list_all_skus()
+    if customer_id:
+        gm_skus = await client.list_all_customer_skus(customer_id)
+    else:
+        gm_skus = await client.list_all_skus()
     if not gm_skus:
         return SyncResult(synced=0, message="No SKUs returned from Guanmai")
 
@@ -153,6 +163,7 @@ async def sync_from_guanmai(db: AsyncSession = Depends(get_db)):
         # Extract all fields from Guanmai API response
         fields = {
             "name": name,
+            "gm_customer_id": customer_id or None,
             "spu_id": str(gm.get("spu_id", "")) or None,
             "std_unit": gm.get("std_unit_name") or None,
             "sale_unit": gm.get("sale_unit_name") or None,
@@ -196,7 +207,10 @@ async def sync_from_guanmai(db: AsyncSession = Depends(get_db)):
         count += 1
 
     await db.commit()
-    return SyncResult(synced=count, message=f"Synced {count} SKUs from Guanmai")
+    msg = f"Synced {count} SKUs"
+    if customer_id:
+        msg += f" for customer {customer_id}"
+    return SyncResult(synced=count, message=msg)
 
 
 @router.post("/import-csv", response_model=SyncResult)

@@ -133,18 +133,64 @@ class GuanmaiClient:
         self,
         customer_id: str,
         products: list[dict],
+        receive_begin_time: str | None = None,
+        receive_end_time: str | None = None,
     ) -> dict:
         """Create order in Guanmai system.
 
         Args:
             customer_id: Guanmai customer/shop ID (sid)
-            products: List of {sku_id, amount, unit_price(分)}
+            products: List of {sku_id, amount, unit_price(optional)}
+            receive_begin_time: e.g. '2026-02-20 06:00:00'
+            receive_end_time: e.g. '2026-02-20 22:00:00'
         """
-        result = await self._post("/order/create/1.0", {
+        payload: dict = {
             "sid": customer_id,
             "products": products,
-        })
+        }
+        if receive_begin_time:
+            payload["receive_begin_time"] = receive_begin_time
+        if receive_end_time:
+            payload["receive_end_time"] = receive_end_time
+        result = await self._post("/order/create/1.0", payload)
         return result
+
+    async def list_customer_skus(
+        self,
+        customer_id: str,
+        offset: int = 0,
+        limit: int = 100,
+    ) -> list[dict]:
+        """Fetch SKU list scoped to a specific customer's price list.
+
+        In Guanmai, SKUs belong to a customer's 报价单 (salemenu),
+        so the same product has different SKU IDs for different customers.
+        """
+        result = await self._get(
+            "/product/sku/list/1.0",
+            params={"sid": customer_id, "offset": offset, "limit": limit},
+        )
+        return result.get("data", [])
+
+    async def list_all_customer_skus(self, customer_id: str) -> list[dict]:
+        """Fetch ALL SKUs for a specific customer by paginating."""
+        all_skus: list[dict] = []
+        offset = 0
+        batch_size = 100
+
+        while True:
+            batch = await self.list_customer_skus(
+                customer_id, offset=offset, limit=batch_size,
+            )
+            if not batch:
+                break
+            all_skus.extend(batch)
+            if len(batch) < batch_size:
+                break
+            offset += batch_size
+
+        logger.info("Fetched %d SKUs for customer %s", len(all_skus), customer_id)
+        return all_skus
 
 
 # Module-level singleton

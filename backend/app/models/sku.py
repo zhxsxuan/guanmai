@@ -31,6 +31,12 @@ class SKUCache(Base):
         nullable=False,
         comment="观麦 SKU ID",
     )
+    gm_customer_id: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+        index=True,
+        comment="所属客户 ID (sid)",
+    )
     name: Mapped[str] = mapped_column(
         String(255),
         nullable=False,

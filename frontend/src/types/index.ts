@@ -8,6 +8,7 @@
 export enum TaskStatus {
     PENDING = 'pending',
     REVIEWING = 'reviewing',
+    SUBMITTED = 'submitted',
     DONE = 'done',
     FAILED = 'failed',
 }
@@ -27,6 +28,8 @@ export interface ParsedItem {
 export interface AIParseResult {
     items: ParsedItem[];
     raw_text: string;
+    receive_time: string | null;
+    receive_date: string | null;
 }
 
 // ── Human Edit Result ────────────────────────────────────────────────
@@ -80,4 +83,6 @@ export interface TaskUpdateRequest {
 
 export interface TaskConfirmRequest {
     human_result: HumanEditResult;
+    receive_begin_time?: string;
+    receive_end_time?: string;
 }

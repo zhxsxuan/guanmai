@@ -138,26 +138,37 @@ class SKUMatcher:
         return {"gm_sku_id": None, "sku_name": None, "confidence": 0.0}
 
 
-async def load_sku_catalog(db: AsyncSession) -> list[SKUCache]:
-    """Load all active SKUs from the local cache."""
-    result = await db.execute(
-        select(SKUCache).where(SKUCache.is_active.is_(True))
-    )
+async def load_sku_catalog(
+    db: AsyncSession,
+    customer_id: str | None = None,
+) -> list[SKUCache]:
+    """Load active SKUs from the local cache.
+
+    If customer_id is provided, only returns SKUs belonging to that customer's
+    price list. Otherwise returns all active SKUs (legacy / fallback).
+    """
+    query = select(SKUCache).where(SKUCache.is_active.is_(True))
+    if customer_id:
+        query = query.where(SKUCache.gm_customer_id == customer_id)
+    result = await db.execute(query)
     return list(result.scalars().all())
 
 
 async def match_items(
     db: AsyncSession,
     items: list[dict],
+    customer_id: str | None = None,
 ) -> list[dict]:
     """Match a list of parsed items to SKUs.
 
+    If customer_id is provided, only matches against that customer's SKUs.
     Modifies items in-place, filling in suggest_sku_id, suggest_sku_name,
     and confidence.
     """
-    skus = await load_sku_catalog(db)
+    skus = await load_sku_catalog(db, customer_id=customer_id)
     if not skus:
-        logger.warning("No SKUs in cache — skipping matching")
+        logger.warning("No SKUs in cache%s — skipping matching",
+                       f" for customer {customer_id}" if customer_id else "")
         return items
 
     matcher = SKUMatcher(skus)

@@ -86,6 +86,8 @@ class GroupBindingCreateRequest(BaseModel):
 
     wx_group_id: str = Field(..., min_length=1, max_length=255, description="微信群 ID")
     wx_group_name: str = Field("", max_length=255, description="微信群名称")
+    gm_customer_id: str | None = Field(None, max_length=100, description="观麦客户 ID (sid)")
+    gm_customer_name: str | None = Field(None, max_length=255, description="客户名称")
 
 
 class GroupBindingResponse(BaseModel):
@@ -94,6 +96,8 @@ class GroupBindingResponse(BaseModel):
     id: uuid.UUID
     wx_group_id: str
     wx_group_name: str
+    gm_customer_id: str | None = None
+    gm_customer_name: str | None = None
     created_at: str
 
     model_config = {"from_attributes": True}

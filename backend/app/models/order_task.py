@@ -18,6 +18,7 @@ class TaskStatus(str, enum.Enum):
 
     PENDING = "pending"
     REVIEWING = "reviewing"
+    SUBMITTED = "submitted"   # 已推送到观麦
     DONE = "done"
     FAILED = "failed"
 
