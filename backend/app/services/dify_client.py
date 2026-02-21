@@ -35,7 +35,8 @@ class DifyHistoryClient:
     # ── Public API ───────────────────────────────────────────────────
 
     async def get_user_context(
-        self, user_id: str, max_messages: int = 20
+        self, user_id: str, max_messages: int = 20,
+        group_id: str = "",
     ) -> list[dict]:
         """Fetch recent chat history for a user from Dify.
 
@@ -51,12 +52,17 @@ class DifyHistoryClient:
         Each user's conversations are isolated by the ``user`` parameter
         in the Dify API — different user IDs never see each other's data.
         """
-        dify_user = f"wx_{user_id}"
+        # Build the same user format as operator:
+        #   "wxbot:{session}::{sender}"
+        if group_id:
+            dify_user = f"wxbot:{group_id}::{user_id}"
+        else:
+            dify_user = f"wxbot::{user_id}"
 
         # 1. Find the user's most recent conversation
         conv_id = await self._get_latest_conversation_id(dify_user)
         if not conv_id:
-            logger.info("No Dify conversation found for user %s", user_id)
+            logger.info("No Dify conversation found for user %s", dify_user)
             return []
 
         # 2. Fetch messages from that conversation
@@ -64,7 +70,7 @@ class DifyHistoryClient:
         logger.info(
             "Fetched %d Dify messages for user %s (conv=%s)",
             len(messages),
-            user_id,
+            dify_user,
             conv_id[:8],
         )
         return messages

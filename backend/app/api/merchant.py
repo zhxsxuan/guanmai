@@ -137,9 +137,12 @@ async def create_group_binding(
     """Bind a WeChat group to the current merchant (admin only)."""
     _require_admin(current_user)
 
-    # Check if group already bound
+    # Check if group already bound for THIS merchant
     existing = await db.execute(
-        select(GroupBinding).where(GroupBinding.wx_group_id == data.wx_group_id)
+        select(GroupBinding).where(
+            GroupBinding.wx_group_id == data.wx_group_id,
+            GroupBinding.merchant_id == current_user.merchant_id,
+        )
     )
     if existing.scalar_one_or_none() is not None:
         raise HTTPException(

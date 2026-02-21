@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     gm_appid: str = ""
     gm_secret: str = ""
 
+    # Operator (wxbot) — for sending messages back to WeChat groups
+    operator_url: str = "http://127.0.0.1:8765"  # operator HTTP API base URL
+
     # SKU matching
     sku_match_threshold: float = 0.7  # Below this → needs human review
 

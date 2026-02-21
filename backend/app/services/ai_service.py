@@ -23,6 +23,7 @@ import logging
 from uuid import UUID
 
 import httpx
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.config import settings
@@ -96,21 +97,30 @@ def _format_context(chat_history: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def _parse_llm_json(content: str) -> dict:
+    """Strip markdown fences and parse JSON from LLM response."""
+    content = content.strip()
+    if content.startswith("```"):
+        content = content.split("\n", 1)[1] if "\n" in content else content[3:]
+    if content.endswith("```"):
+        content = content[:-3]
+    content = content.strip()
+
+    try:
+        return json.loads(content)
+    except json.JSONDecodeError:
+        logger.error("LLM returned invalid JSON: %s", content[:200])
+        return {"items": []}
+
+
 async def _call_llm(
     text: str, chat_context: list[dict] | None = None
 ) -> dict:
-    """Call LLM API to parse order text into structured items.
-
-    Args:
-        text: The order message text to parse.
-        chat_context: Optional list of prior chat messages from Dify,
-            each with 'role' and 'content' keys.
-    """
+    """Call LLM API to parse order text into structured items."""
     if not settings.llm_api_key:
         logger.warning("LLM API key not configured, returning empty result")
         return {"items": []}
 
-    # Build user prompt with or without context
     if chat_context:
         context_str = _format_context(chat_context)
         user_content = CONTEXT_TEMPLATE.format(context=context_str, text=text)
@@ -142,23 +152,70 @@ async def _call_llm(
         response.raise_for_status()
         result = response.json()
 
-    content = result["choices"][0]["message"]["content"]
+    return _parse_llm_json(result["choices"][0]["message"]["content"])
 
-    # Strip markdown code fences if present (some models wrap JSON in ```)
-    content = content.strip()
-    if content.startswith("```"):
-        content = content.split("\n", 1)[1] if "\n" in content else content[3:]
-    if content.endswith("```"):
-        content = content[:-3]
-    content = content.strip()
 
-    try:
-        parsed = json.loads(content)
-    except json.JSONDecodeError:
-        logger.error("LLM returned invalid JSON: %s", content[:200])
+async def _call_llm_with_image(
+    img_bytes: bytes, media_type: str,
+    chat_context: list[dict] | None = None,
+) -> dict:
+    """Call a vision LLM to directly extract order items from an image.
+
+    Skips OCR entirely — sends the image + order extraction prompt
+    to a multimodal model and gets structured JSON back.
+    """
+    import base64
+
+    api_key = settings.llm_api_key
+    api_base = settings.llm_api_base_url
+    # Prefer dedicated OCR/vision model if configured, else use main LLM
+    model = settings.ocr_model or settings.llm_model
+
+    if not api_key:
+        logger.warning("LLM API key not configured, returning empty result")
         return {"items": []}
 
-    return parsed
+    b64_data = base64.b64encode(img_bytes).decode()
+    data_uri = f"data:{media_type};base64,{b64_data}"
+
+    # Build user content with image
+    user_text = "请从这张图片中提取所有订购商品信息。"
+    if chat_context:
+        context_str = _format_context(chat_context)
+        user_text = f"# 该用户近期的聊天记录（仅供参考）\n{context_str}\n\n# 请从这张图片中提取所有订购商品信息。"
+
+    user_content = [
+        {"type": "text", "text": user_text},
+        {"type": "image_url", "image_url": {"url": data_uri}},
+    ]
+
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {api_key}",
+    }
+
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": user_content},
+        ],
+        "temperature": 0.1,
+        "max_tokens": 4000,
+    }
+
+    logger.info("Calling vision LLM (%s) for direct image parsing", model)
+
+    async with httpx.AsyncClient(timeout=90.0) as client:
+        response = await client.post(
+            f"{api_base}/chat/completions",
+            headers=headers,
+            json=payload,
+        )
+        response.raise_for_status()
+        result = response.json()
+
+    return _parse_llm_json(result["choices"][0]["message"]["content"])
 
 
 # ── AI Parse Service ─────────────────────────────────────────────────
@@ -192,6 +249,8 @@ async def parse_order_task(task_id: str) -> None:
 
             # 2. Get text to parse
             text_to_parse = ""
+            img_bytes = None
+            media_type = ""
 
             if task.message_type == "text":
                 text_to_parse = task.raw_text or ""
@@ -216,25 +275,7 @@ async def parse_order_task(task_id: str) -> None:
                 task.raw_media_url = f"/static/images/{img_filename}"
                 logger.info("Saved image to %s", img_path)
 
-                # Call pluggable OCR provider (pass raw bytes to avoid re-download)
-                ocr = get_ocr_provider()
-                logger.info("Using OCR provider: %s for task %s",
-                            type(ocr).__name__, task_id)
-                text_to_parse = await ocr.extract_text_from_bytes(img_bytes, media_type)
-
-                # Save OCR text back to raw_text for reference
-                if text_to_parse:
-                    task.raw_text = f"[OCR]\n{text_to_parse}"
-
-            if not text_to_parse.strip():
-                logger.info("No text to parse for task %s", task_id)
-                return
-
-            # 3. Call AI for structured extraction
-            logger.info("Starting AI parsing for task %s: '%s'",
-                        task_id, text_to_parse[:100])
-
-            # Fetch Dify chat context if enabled
+            # ── Fetch Dify chat context if enabled ────────────────────
             chat_context = None
             if settings.use_dify and settings.dify_api_key:
                 try:
@@ -242,6 +283,7 @@ async def parse_order_task(task_id: str) -> None:
                     dify = get_dify_client()
                     chat_context = await dify.get_user_context(
                         user_id=task.user_id,
+                        group_id=task.group_id,
                         max_messages=20,
                     )
                 except Exception:
@@ -249,8 +291,22 @@ async def parse_order_task(task_id: str) -> None:
                         "Failed to fetch Dify context for task %s", task_id
                     )
 
-            # Call our LLM (with optional Dify context)
-            llm_result = await _call_llm(text_to_parse, chat_context)
+            # ── 3. Call AI for structured extraction ──────────────────
+            if task.message_type == "image" and img_bytes:
+                # Direct vision: send image to multimodal LLM
+                logger.info("Using direct vision LLM for image task %s", task_id)
+                llm_result = await _call_llm_with_image(
+                    img_bytes, media_type, chat_context
+                )
+            else:
+                # Text path
+                text_to_parse = text_to_parse or ""
+                if not text_to_parse.strip():
+                    logger.info("No text to parse for task %s", task_id)
+                    return
+                logger.info("Starting AI parsing for task %s: '%s'",
+                            task_id, text_to_parse[:100])
+                llm_result = await _call_llm(text_to_parse, chat_context)
 
             # 4. Build ai_result_json matching ParsedItem schema
             items = []

@@ -200,6 +200,22 @@ class TaskService:
             task.openapi_order_id = str(order_id) if order_id else None
             task.status = TaskStatus.SUBMITTED
 
+            # 7. Notify WeChat group via operator (fire-and-forget)
+            import asyncio
+            from app.api.webhook import notify_wechat_group
+
+            item_count = len(data.human_result.items)
+            reply_text = f"订单已提交！共 {item_count} 个商品"
+            if task.openapi_order_id:
+                reply_text += f" (单号: {task.openapi_order_id})"
+            asyncio.create_task(
+                notify_wechat_group(
+                    session=task.group_id,
+                    content=reply_text,
+                    at=[task.user_id] if task.user_id and task.user_id != "unknown" else None,
+                )
+            )
+
         except Exception as e:
             logger.exception("Guanmai order creation failed for task %s", task_id)
             task.status = TaskStatus.FAILED
