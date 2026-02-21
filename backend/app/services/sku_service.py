@@ -87,6 +87,7 @@ class SKUMatcher:
                 "gm_sku_id": sku.gm_sku_id,
                 "sku_name": sku.name,
                 "confidence": 0.95,
+                "sale_price": sku.sale_price,
             }
 
         # Layer 2: Contains match
@@ -110,6 +111,7 @@ class SKUMatcher:
                 "gm_sku_id": best_contains.gm_sku_id,
                 "sku_name": best_contains.name,
                 "confidence": round(best_contains_score, 2),
+                "sale_price": best_contains.sale_price,
             }
 
         # Layer 3: Edit distance
@@ -132,10 +134,11 @@ class SKUMatcher:
                 "gm_sku_id": best_edit.gm_sku_id,
                 "sku_name": best_edit.name,
                 "confidence": round(min(confidence, 0.75), 2),
+                "sale_price": best_edit.sale_price,
             }
 
         # No match
-        return {"gm_sku_id": None, "sku_name": None, "confidence": 0.0}
+        return {"gm_sku_id": None, "sku_name": None, "confidence": 0.0, "sale_price": None}
 
 
 async def load_sku_catalog(
@@ -179,6 +182,7 @@ async def match_items(
         item["suggest_sku_id"] = result["gm_sku_id"]
         item["suggest_sku_name"] = result["sku_name"]
         item["confidence"] = result["confidence"]
+        item["unit_price"] = result.get("sale_price")
         if result["gm_sku_id"]:
             matched_count += 1
 

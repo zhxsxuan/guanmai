@@ -19,6 +19,7 @@ class ParsedItem(BaseModel):
     suggest_sku_id: str | None = Field(None, description="建议匹配的 SKU ID")
     suggest_sku_name: str | None = Field(None, description="建议匹配的 SKU 名称")
     confidence: float = Field(0.0, ge=0.0, le=1.0, description="匹配置信度 0.0-1.0")
+    unit_price: float | None = Field(None, description="单价 (元)")
     note: str | None = Field(None, description="备注")
 
 
@@ -41,6 +42,7 @@ class HumanEditItem(BaseModel):
     sku_name: str = Field(..., description="确认的 SKU 名称")
     quantity: float = Field(..., gt=0, description="确认的数量")
     unit: str = Field(..., description="确认的单位")
+    unit_price: float | None = Field(None, description="单价 (元)")
     note: str | None = Field(None, description="备注")
 
 

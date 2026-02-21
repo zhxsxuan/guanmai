@@ -27,15 +27,16 @@ class SKUCache(Base):
     )
     gm_sku_id: Mapped[str] = mapped_column(
         String(100),
-        unique=True,
         nullable=False,
         comment="观麦 SKU ID",
     )
-    gm_customer_id: Mapped[str | None] = mapped_column(
+    gm_customer_id: Mapped[str] = mapped_column(
         String(100),
-        nullable=True,
+        nullable=False,
+        default="",
+        server_default=text("''"),
         index=True,
-        comment="所属客户 ID (sid)",
+        comment="所属客户 ID (sid), 空字符串=全局",
     )
     name: Mapped[str] = mapped_column(
         String(255),
@@ -122,4 +123,5 @@ class SKUCache(Base):
     __table_args__ = (
         Index("idx_sku_cache_name", "name"),
         Index("idx_sku_cache_active", "is_active"),
+        Index("uq_sku_cache_sku_customer", "gm_sku_id", "gm_customer_id", unique=True),
     )

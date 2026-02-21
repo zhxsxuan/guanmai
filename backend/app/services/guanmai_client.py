@@ -25,10 +25,28 @@ class GuanmaiClient:
     def __init__(self):
         self._access_token: str = ""
         self._token_expires: float = 0.0
+        self._http: httpx.AsyncClient | None = None
 
     @property
     def is_configured(self) -> bool:
         return bool(settings.gm_appid and settings.gm_secret)
+
+    def _get_http(self) -> httpx.AsyncClient:
+        """Get or create a persistent HTTP client."""
+        if self._http is None or self._http.is_closed:
+            self._http = httpx.AsyncClient(timeout=60.0, trust_env=False)
+        return self._http
+
+    def _reset_http(self) -> None:
+        """Close and reset the HTTP client (forces fresh connection)."""
+        if self._http and not self._http.is_closed:
+            # Schedule close but don't await (fire and forget)
+            import asyncio
+            try:
+                asyncio.get_event_loop().create_task(self._http.aclose())
+            except RuntimeError:
+                pass
+        self._http = None
 
     async def _ensure_token(self) -> str:
         """Get valid access_token, refreshing if expired."""
@@ -38,16 +56,16 @@ class GuanmaiClient:
         if not self.is_configured:
             raise RuntimeError("Guanmai API credentials not configured (GM_APPID / GM_SECRET)")
 
-        async with httpx.AsyncClient(timeout=15.0, trust_env=False) as client:
-            resp = await client.post(
-                f"{self.BASE_URL}/auth/access_token/get/1.0",
-                json={
-                    "appid": settings.gm_appid,
-                    "secret": settings.gm_secret,
-                },
-            )
-            resp.raise_for_status()
-            data = resp.json()
+        client = self._get_http()
+        resp = await client.post(
+            f"{self.BASE_URL}/auth/access_token/get/1.0",
+            json={
+                "appid": settings.gm_appid,
+                "secret": settings.gm_secret,
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
 
         if data.get("code") != 0:
             raise RuntimeError(f"Guanmai auth failed: {data.get('msg', 'unknown error')}")
@@ -59,29 +77,45 @@ class GuanmaiClient:
         return self._access_token
 
     async def _get(self, path: str, params: dict | None = None) -> Any:
-        """Make authenticated GET request."""
+        """Make authenticated GET request with retry on connection errors."""
         token = await self._ensure_token()
         all_params = {"access_token": token}
         if params:
             all_params.update(params)
 
-        async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
-            resp = await client.get(f"{self.BASE_URL}{path}", params=all_params)
-            resp.raise_for_status()
-            return resp.json()
+        max_retries = 3
+        for attempt in range(max_retries):
+            try:
+                client = self._get_http()
+                resp = await client.get(f"{self.BASE_URL}{path}", params=all_params)
+                resp.raise_for_status()
+                return resp.json()
+            except (httpx.ReadError, httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadTimeout) as e:
+                logger.warning("HTTP connection error on attempt %d/%d: %s", attempt + 1, max_retries, e)
+                self._reset_http()
+                if attempt == max_retries - 1:
+                    raise
 
     async def _post(self, path: str, data: dict | None = None) -> Any:
-        """Make authenticated POST request."""
+        """Make authenticated POST request with retry on connection errors."""
         token = await self._ensure_token()
 
-        async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
-            resp = await client.post(
-                f"{self.BASE_URL}{path}",
-                params={"access_token": token},
-                json=data or {},
-            )
-            resp.raise_for_status()
-            return resp.json()
+        max_retries = 3
+        for attempt in range(max_retries):
+            try:
+                client = self._get_http()
+                resp = await client.post(
+                    f"{self.BASE_URL}{path}",
+                    params={"access_token": token},
+                    json=data or {},
+                )
+                resp.raise_for_status()
+                return resp.json()
+            except (httpx.ReadError, httpx.ConnectError, httpx.RemoteProtocolError) as e:
+                logger.warning("HTTP connection error on attempt %d/%d: %s", attempt + 1, max_retries, e)
+                self._reset_http()
+                if attempt == max_retries - 1:
+                    raise
 
     # ── Product / SKU endpoints ──────────────────────────────────────
 

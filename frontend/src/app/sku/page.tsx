@@ -10,10 +10,15 @@ import {
     Button,
     App,
     Typography,
+    Tabs,
+    Modal,
+    Badge,
 } from 'antd';
 import {
     SearchOutlined,
     ExperimentOutlined,
+    SyncOutlined,
+    PlusCircleOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 
@@ -43,17 +48,35 @@ interface MatchResult {
     confidence: number;
 }
 
+interface CustomerInfo {
+    customer_id: string;
+    sku_count: number;
+}
+
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-    const token = typeof window !== 'undefined' ? localStorage.getItem('auth_token') : null;
+    const token = typeof window !== 'undefined' ? localStorage.getItem('guanmai_token') : null;
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (token) headers['Authorization'] = `Bearer ${token}`;
     const res = await fetch(`${API_BASE}${path}`, { ...init, headers: { ...headers, ...init?.headers } });
-    if (!res.ok) throw new Error(`API error: ${res.status}`);
+    if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        const detail = typeof body === 'object' && body !== null && 'detail' in body
+            ? String((body as Record<string, unknown>).detail)
+            : `HTTP ${res.status}`;
+        throw new Error(detail);
+    }
     return res.json();
 }
 
 export default function SKUPage() {
     const { message } = App.useApp();
+
+    // Customer tabs
+    const [customers, setCustomers] = useState<CustomerInfo[]>([]);
+    const [unassignedCount, setUnassignedCount] = useState(0);
+    const [activeCustomer, setActiveCustomer] = useState<string>('__all__');
+
+    // SKU table
     const [skus, setSkus] = useState<SKU[]>([]);
     const [total, setTotal] = useState(0);
     const [loading, setLoading] = useState(false);
@@ -61,17 +84,35 @@ export default function SKUPage() {
     const [page, setPage] = useState(1);
     const pageSize = 20;
 
+    // Sync
+    const [syncing, setSyncing] = useState(false);
+    const [syncModalOpen, setSyncModalOpen] = useState(false);
+    const [newCustomerId, setNewCustomerId] = useState('');
+    const [addSyncing, setAddSyncing] = useState(false);
+
     // Match testing
     const [testInput, setTestInput] = useState('');
     const [testResults, setTestResults] = useState<MatchResult[]>([]);
     const [testing, setTesting] = useState(false);
 
+    const loadCustomers = useCallback(async () => {
+        try {
+            const data = await apiFetch<{ customers: CustomerInfo[]; unassigned_count: number }>('/sku/customers');
+            setCustomers(data.customers);
+            setUnassignedCount(data.unassigned_count);
+        } catch {
+            // silent - customers endpoint may not exist yet
+        }
+    }, []);
+
     const loadSkus = useCallback(async () => {
         setLoading(true);
         try {
-            const data = await apiFetch<{ items: SKU[]; total: number }>(
-                `/sku/list?q=${encodeURIComponent(query)}&page=${page}&page_size=${pageSize}`
-            );
+            let url = `/sku/list?q=${encodeURIComponent(query)}&page=${page}&page_size=${pageSize}`;
+            if (activeCustomer && activeCustomer !== '__all__' && activeCustomer !== '__unassigned__') {
+                url += `&customer_id=${encodeURIComponent(activeCustomer)}`;
+            }
+            const data = await apiFetch<{ items: SKU[]; total: number }>(url);
             setSkus(data.items);
             setTotal(data.total);
         } catch {
@@ -79,7 +120,11 @@ export default function SKUPage() {
         } finally {
             setLoading(false);
         }
-    }, [query, page, message]);
+    }, [query, page, activeCustomer, message]);
+
+    useEffect(() => {
+        void loadCustomers();
+    }, [loadCustomers]);
 
     useEffect(() => {
         void loadSkus();
@@ -88,6 +133,53 @@ export default function SKUPage() {
     const handleSearch = (value: string) => {
         setQuery(value);
         setPage(1);
+    };
+
+    const handleSync = async (customerId?: string) => {
+        const targetId = customerId || (activeCustomer !== '__all__' && activeCustomer !== '__unassigned__' ? activeCustomer : '');
+        if (!targetId) {
+            void message.warning('请选择一个客户后再同步，或输入客户 ID');
+            return;
+        }
+        setSyncing(true);
+        try {
+            const data = await apiFetch<{ synced: number; message: string }>(
+                `/sku/sync?customer_id=${encodeURIComponent(targetId)}`,
+                { method: 'POST' }
+            );
+            void message.success(`同步完成: ${data.synced} 个 SKU (${data.message})`);
+            await loadCustomers();
+            await loadSkus();
+        } catch (err) {
+            const errorMsg = err instanceof Error ? err.message : '同步失败';
+            void message.error(errorMsg);
+        } finally {
+            setSyncing(false);
+        }
+    };
+
+    const handleAddCustomerSync = async () => {
+        if (!newCustomerId.trim()) {
+            void message.warning('请输入客户 ID');
+            return;
+        }
+        setAddSyncing(true);
+        try {
+            const data = await apiFetch<{ synced: number; message: string }>(
+                `/sku/sync?customer_id=${encodeURIComponent(newCustomerId.trim())}`,
+                { method: 'POST' }
+            );
+            void message.success(`同步完成: ${data.synced} 个 SKU`);
+            setNewCustomerId('');
+            setSyncModalOpen(false);
+            await loadCustomers();
+            setActiveCustomer(newCustomerId.trim());
+        } catch (err) {
+            const errorMsg = err instanceof Error ? err.message : '同步失败';
+            void message.error(errorMsg);
+        } finally {
+            setAddSyncing(false);
+        }
     };
 
     const handleTestMatch = async () => {
@@ -123,7 +215,7 @@ export default function SKUPage() {
         {
             title: '单位',
             dataIndex: 'std_unit',
-            width: 60,
+            width: 80,
             render: (unit: string | null, record: SKU) => {
                 if (record.sale_unit && record.sale_unit !== unit) {
                     return `${unit || '-'} / ${record.sale_unit}`;
@@ -134,13 +226,17 @@ export default function SKUPage() {
         {
             title: '单价',
             dataIndex: 'sale_price',
-            width: 80,
-            render: (price: number | null) => price != null ? `¥${price.toFixed(2)}` : '-',
+            width: 100,
+            render: (price: number | null) => (
+                price != null && price > 0
+                    ? <Text type="success" strong>¥{price.toFixed(2)}</Text>
+                    : <Text type="secondary">-</Text>
+            ),
         },
         {
             title: '起订量',
             dataIndex: 'sale_num_least',
-            width: 70,
+            width: 80,
             render: (v: number | null) => v != null ? v : '-',
         },
         {
@@ -153,24 +249,92 @@ export default function SKUPage() {
         },
     ];
 
+    // Build tab items
+    const tabItems = [
+        {
+            key: '__all__',
+            label: (
+                <span>全部</span>
+            ),
+        },
+        ...customers.map((c) => ({
+            key: c.customer_id,
+            label: (
+                <span>
+                    客户 {c.customer_id}
+                    <Badge
+                        count={c.sku_count}
+                        style={{ marginLeft: 6, backgroundColor: '#52c41a' }}
+                        overflowCount={99999}
+                    />
+                </span>
+            ),
+        })),
+        ...(unassignedCount > 0 ? [{
+            key: '__unassigned__',
+            label: (
+                <span>
+                    未分配
+                    <Badge count={unassignedCount} style={{ marginLeft: 6 }} overflowCount={99999} />
+                </span>
+            ),
+        }] : []),
+    ];
+
+    const showSyncButton = activeCustomer !== '__all__' && activeCustomer !== '__unassigned__';
+
     return (
         <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
                 <Title level={3} style={{ margin: 0 }}>SKU 商品管理</Title>
-                <Text type="secondary">共 {total} 个商品</Text>
+                <Space>
+                    <Button
+                        icon={<PlusCircleOutlined />}
+                        onClick={() => setSyncModalOpen(true)}
+                    >
+                        添加客户并同步
+                    </Button>
+                    {showSyncButton && (
+                        <Button
+                            type="primary"
+                            icon={<SyncOutlined spin={syncing} />}
+                            loading={syncing}
+                            onClick={() => void handleSync()}
+                        >
+                            从观麦同步
+                        </Button>
+                    )}
+                </Space>
             </div>
 
-            <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
+            {/* Customer Tabs */}
+            {(customers.length > 0 || unassignedCount > 0) && (
+                <Tabs
+                    activeKey={activeCustomer}
+                    onChange={(key) => {
+                        setActiveCustomer(key);
+                        setPage(1);
+                        setQuery('');
+                    }}
+                    items={tabItems}
+                    style={{ marginBottom: 16 }}
+                />
+            )}
+
+            <Space direction="vertical" size="middle" style={{ width: '100%' }}>
                 {/* Search + Match Test */}
                 <Card size="small">
                     <Space style={{ width: '100%', justifyContent: 'space-between' }} wrap>
-                        <Search
-                            placeholder="搜索商品名..."
-                            allowClear
-                            onSearch={handleSearch}
-                            style={{ width: 300 }}
-                            prefix={<SearchOutlined />}
-                        />
+                        <Space>
+                            <Search
+                                placeholder="搜索商品名..."
+                                allowClear
+                                onSearch={handleSearch}
+                                style={{ width: 300 }}
+                                prefix={<SearchOutlined />}
+                            />
+                            <Text type="secondary">共 {total} 个商品</Text>
+                        </Space>
                         <Space>
                             <Input
                                 placeholder="输入测试名称（逗号分隔）"
@@ -225,6 +389,30 @@ export default function SKUPage() {
                     }}
                 />
             </Space>
+
+            {/* Add Customer + Sync Modal */}
+            <Modal
+                title="添加客户并同步 SKU"
+                open={syncModalOpen}
+                onCancel={() => setSyncModalOpen(false)}
+                onOk={() => void handleAddCustomerSync()}
+                confirmLoading={addSyncing}
+                okText="同步"
+            >
+                <div style={{ marginBottom: 16 }}>
+                    <Text type="secondary">
+                        输入观麦客户 ID（sid），将从该客户的报价单同步 SKU 目录（包含单价信息）。
+                        可以在观麦后台的客户管理中找到客户 ID。
+                    </Text>
+                </div>
+                <Input
+                    placeholder="客户 ID (sid)"
+                    value={newCustomerId}
+                    onChange={(e) => setNewCustomerId(e.target.value)}
+                    onPressEnter={() => void handleAddCustomerSync()}
+                    size="large"
+                />
+            </Modal>
         </div>
     );
 }

@@ -49,6 +49,11 @@ function confidenceColor(c: number): string {
     return '#ff4d4f';
 }
 
+function formatPrice(price: number | null | undefined): string {
+    if (price == null) return '-';
+    return `¥${price.toFixed(2)}`;
+}
+
 export default function TaskDetailPage() {
     const params = useParams();
     const router = useRouter();
@@ -78,6 +83,7 @@ export default function TaskDetailPage() {
                         sku_name: item.suggest_sku_name ?? item.raw_name,
                         quantity: item.quantity ?? 0,
                         unit: item.unit ?? '斤',
+                        unit_price: item.unit_price ?? null,
                         note: item.note ?? null,
                     })),
                 );
@@ -159,9 +165,17 @@ export default function TaskDetailPage() {
     const addItem = () => {
         setEditItems((prev) => [
             ...prev,
-            { sku_id: '', sku_name: '', quantity: 1, unit: '斤', note: null },
+            { sku_id: '', sku_name: '', quantity: 1, unit: '斤', unit_price: null, note: null },
         ]);
     };
+
+    // Calculate grand total
+    const grandTotal = editItems.reduce((sum, item) => {
+        if (item.unit_price != null && item.quantity > 0) {
+            return sum + item.unit_price * item.quantity;
+        }
+        return sum;
+    }, 0);
 
     if (loading) {
         return (
@@ -278,6 +292,10 @@ export default function TaskDetailPage() {
                         {task.ai_result_json && task.ai_result_json.items.length > 0 && (
                             <>
                                 <Divider plain>AI 识别结果</Divider>
+                                <div style={{ fontSize: 12, color: '#999', marginBottom: 4, display: 'flex', justifyContent: 'space-between', padding: '0 4px' }}>
+                                    <span>商品</span>
+                                    <span>单价 / 置信度</span>
+                                </div>
                                 {task.ai_result_json.items.map((item: ParsedItem, idx: number) => (
                                     <div
                                         key={idx}
@@ -293,11 +311,30 @@ export default function TaskDetailPage() {
                                             {item.quantity != null && ` ${item.quantity}`}
                                             {item.unit && item.unit}
                                         </span>
-                                        <Tag color={confidenceColor(item.confidence)}>
-                                            {(item.confidence * 100).toFixed(0)}%
-                                        </Tag>
+                                        <Space size={4}>
+                                            {item.unit_price != null && (
+                                                <Tag color="geekblue">{formatPrice(item.unit_price)}</Tag>
+                                            )}
+                                            <Tag color={confidenceColor(item.confidence)}>
+                                                {(item.confidence * 100).toFixed(0)}%
+                                            </Tag>
+                                        </Space>
                                     </div>
                                 ))}
+                                {/* AI result total */}
+                                {(() => {
+                                    const aiTotal = task.ai_result_json.items.reduce((sum, item) => {
+                                        if (item.unit_price != null && item.quantity != null) {
+                                            return sum + item.unit_price * item.quantity;
+                                        }
+                                        return sum;
+                                    }, 0);
+                                    return aiTotal > 0 ? (
+                                        <div style={{ textAlign: 'right', marginTop: 8, fontWeight: 600 }}>
+                                            预估合计: <Text type="warning" strong>{formatPrice(aiTotal)}</Text>
+                                        </div>
+                                    ) : null;
+                                })()}
                             </>
                         )}
                     </Card>
@@ -358,13 +395,31 @@ export default function TaskDetailPage() {
                                                 disabled={!isEditable}
                                             />
                                         </Form.Item>
-                                        <Form.Item label="单位" style={{ width: 80, marginBottom: 0 }}>
+                                        <Form.Item label="单位" style={{ width: 70, marginBottom: 0 }}>
                                             <Input
                                                 value={item.unit}
                                                 onChange={(e) => updateItem(idx, 'unit', e.target.value)}
                                                 placeholder="斤"
                                                 disabled={!isEditable}
                                             />
+                                        </Form.Item>
+                                        <Form.Item label="单价" style={{ width: 100, marginBottom: 0 }}>
+                                            <InputNumber
+                                                value={item.unit_price}
+                                                onChange={(v) => updateItem(idx, 'unit_price', v)}
+                                                min={0}
+                                                step={0.01}
+                                                prefix="¥"
+                                                style={{ width: '100%' }}
+                                                disabled={!isEditable}
+                                            />
+                                        </Form.Item>
+                                        <Form.Item label="小计" style={{ width: 80, marginBottom: 0 }}>
+                                            <Text strong style={{ lineHeight: '32px', display: 'block' }}>
+                                                {item.unit_price != null && item.quantity > 0
+                                                    ? formatPrice(item.unit_price * item.quantity)
+                                                    : '-'}
+                                            </Text>
                                         </Form.Item>
                                         {isEditable && (
                                             <Button
@@ -376,6 +431,25 @@ export default function TaskDetailPage() {
                                         )}
                                     </div>
                                 ))}
+
+                                {/* Grand total */}
+                                <div
+                                    style={{
+                                        display: 'flex',
+                                        justifyContent: 'flex-end',
+                                        padding: '12px 16px',
+                                        background: '#f6ffed',
+                                        borderRadius: 8,
+                                        border: '1px solid #b7eb8f',
+                                    }}
+                                >
+                                    <Space size={16}>
+                                        <Text>共 {editItems.length} 项商品</Text>
+                                        <Text strong style={{ fontSize: 16 }}>
+                                            合计: <Text type="success" strong style={{ fontSize: 18 }}>{formatPrice(grandTotal)}</Text>
+                                        </Text>
+                                    </Space>
+                                </div>
                             </Form>
                         )}
 

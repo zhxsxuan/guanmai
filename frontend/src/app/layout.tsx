@@ -8,6 +8,7 @@ import {
   SettingOutlined,
   LogoutOutlined,
   ShoppingOutlined,
+  TeamOutlined,
 } from '@ant-design/icons';
 import { useRouter, usePathname } from 'next/navigation';
 import zhCN from 'antd/locale/zh_CN';
@@ -39,6 +40,11 @@ function AppShell({ children }: { children: React.ReactNode }) {
       key: '/tasks',
       icon: <FileSearchOutlined />,
       label: '审核任务',
+    },
+    {
+      key: '/customers',
+      icon: <TeamOutlined />,
+      label: '客户管理',
     },
     {
       key: '/sku',

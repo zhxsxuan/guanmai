@@ -73,21 +73,117 @@ class SyncResult(BaseModel):
 
 # ── Endpoints ────────────────────────────────────────────────────────
 
+@router.get("/gm-customers")
+async def list_gm_customers(
+    db: AsyncSession = Depends(get_db),
+):
+    """Fetch customer list from Guanmai and show local sync/binding status."""
+    from app.services.guanmai_client import get_guanmai_client
+    from app.models.merchant import GroupBinding
+
+    client = get_guanmai_client()
+    if not client.is_configured:
+        raise HTTPException(400, "Guanmai API credentials not configured")
+
+    gm_customers = await client.list_customers()
+
+    # Get local binding info
+    bindings_result = await db.execute(
+        select(GroupBinding.gm_customer_id, GroupBinding.gm_customer_name, GroupBinding.wx_group_name)
+        .where(GroupBinding.gm_customer_id.isnot(None))
+    )
+    binding_map: dict[str, dict] = {}
+    for row in bindings_result.fetchall():
+        binding_map[row[0]] = {"customer_name": row[1], "wx_group": row[2]}
+
+    # Get local SKU counts per customer
+    sku_counts_result = await db.execute(
+        select(SKUCache.gm_customer_id, func.count(SKUCache.id))
+        .where(SKUCache.gm_customer_id != "")
+        .group_by(SKUCache.gm_customer_id)
+    )
+    sku_counts = {row[0]: row[1] for row in sku_counts_result.fetchall()}
+
+    results = []
+    for c in gm_customers:
+        cid = str(c.get("customer_id", c.get("sid", c.get("id", ""))))
+        name = c.get("customer_name", c.get("name", ""))
+        if not cid:
+            continue
+        binding = binding_map.get(cid, {})
+        results.append({
+            "customer_id": cid,
+            "customer_name": name,
+            "address": c.get("customer_address", c.get("address_name", "")) or "",
+            "phone": c.get("receiver_telephone", c.get("phone", "")) or "",
+            "bound_group": binding.get("wx_group", None),
+            "sku_synced_count": sku_counts.get(cid, 0),
+        })
+
+    return {"customers": results, "total": len(results)}
+
+@router.get("/customers")
+async def list_sku_customers(
+    db: AsyncSession = Depends(get_db),
+):
+    """List distinct customer IDs that have SKUs in cache."""
+    result = await db.execute(
+        select(SKUCache.gm_customer_id)
+        .where(SKUCache.gm_customer_id.isnot(None))
+        .where(SKUCache.gm_customer_id != "")
+        .distinct()
+        .order_by(SKUCache.gm_customer_id)
+    )
+    customer_ids = [row[0] for row in result.fetchall()]
+
+    # Also count SKUs per customer
+    count_result = await db.execute(
+        select(SKUCache.gm_customer_id, func.count(SKUCache.id))
+        .where(SKUCache.gm_customer_id.isnot(None))
+        .where(SKUCache.gm_customer_id != "")
+        .group_by(SKUCache.gm_customer_id)
+        .order_by(SKUCache.gm_customer_id)
+    )
+    counts = {row[0]: row[1] for row in count_result.fetchall()}
+
+    # Count unassigned SKUs (no customer_id)
+    unassigned_result = await db.execute(
+        select(func.count(SKUCache.id))
+        .where(
+            (SKUCache.gm_customer_id.is_(None)) | (SKUCache.gm_customer_id == "")
+        )
+    )
+    unassigned_count = unassigned_result.scalar() or 0
+
+    return {
+        "customers": [
+            {"customer_id": cid, "sku_count": counts.get(cid, 0)}
+            for cid in customer_ids
+        ],
+        "unassigned_count": unassigned_count,
+    }
+
+
 @router.get("/list", response_model=SKUListResponse)
 async def list_skus(
     q: str = Query("", description="搜索关键词"),
+    customer_id: str = Query("", description="客户 ID 过滤"),
     active_only: bool = Query(True, description="只显示启用的"),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
 ):
-    """List SKUs from local cache, with optional search."""
+    """List SKUs from local cache, with optional search and customer filter."""
     query = select(SKUCache)
     count_query = select(func.count(SKUCache.id))
 
     if active_only:
         query = query.where(SKUCache.is_active.is_(True))
         count_query = count_query.where(SKUCache.is_active.is_(True))
+
+    if customer_id:
+        query = query.where(SKUCache.gm_customer_id == customer_id)
+        count_query = count_query.where(SKUCache.gm_customer_id == customer_id)
 
     if q:
         query = query.where(SKUCache.name.ilike(f"%{q}%"))
@@ -131,7 +227,6 @@ async def match_names(
 @router.post("/sync", response_model=SyncResult)
 async def sync_from_guanmai(
     customer_id: str = Query("", description="观麦客户 ID (sid); 留空=全局同步"),
-    db: AsyncSession = Depends(get_db),
 ):
     """Sync SKU catalog from Guanmai OpenAPI.
 
@@ -140,11 +235,16 @@ async def sync_from_guanmai(
     """
     from app.services.guanmai_client import get_guanmai_client
     from datetime import datetime, timezone
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+    from app.database import async_session_factory
 
     client = get_guanmai_client()
     if not client.is_configured:
         raise HTTPException(400, "Guanmai API credentials not configured (GM_APPID / GM_SECRET)")
 
+    logger.info("Starting SKU sync%s", f" for customer {customer_id}" if customer_id else " (global)")
+
+    # Phase 1: Fetch all data from Guanmai API (no DB session needed)
     if customer_id:
         gm_skus = await client.list_all_customer_skus(customer_id)
     else:
@@ -152,18 +252,29 @@ async def sync_from_guanmai(
     if not gm_skus:
         return SyncResult(synced=0, message="No SKUs returned from Guanmai")
 
+    logger.info("Fetched %d SKUs from Guanmai API, upserting...", len(gm_skus))
+
+    # Phase 2: Prepare all rows
     now = datetime.now(timezone.utc)
-    count = 0
+    rows: list[dict] = []
     for gm in gm_skus:
         gm_id = str(gm.get("sku_id", ""))
         name = gm.get("sku_name", "")
         if not gm_id or not name:
             continue
 
-        # Extract all fields from Guanmai API response
-        fields = {
+        images = gm.get("img_url") or gm.get("image_url") or gm.get("images") or []
+        image_url = None
+        if isinstance(images, list) and images:
+            image_url = images[0]
+        elif isinstance(images, str) and images:
+            image_url = images
+
+        rows.append({
+            "gm_sku_id": gm_id,
             "name": name,
-            "gm_customer_id": customer_id or None,
+            "aliases": [],
+            "gm_customer_id": customer_id or "",
             "spu_id": str(gm.get("spu_id", "")) or None,
             "std_unit": gm.get("std_unit_name") or None,
             "sale_unit": gm.get("sale_unit_name") or None,
@@ -181,36 +292,32 @@ async def sync_from_guanmai(
             "sale_num_least": gm.get("sale_num_least"),
             "origin_place": gm.get("origin_place") or None,
             "description": gm.get("desc") or None,
-            "image_url": None,
+            "image_url": image_url,
+            "is_active": True,
             "synced_at": now,
-        }
+        })
 
-        # Extract image URL if present
-        images = gm.get("image_url") or gm.get("images") or []
-        if isinstance(images, list) and images:
-            fields["image_url"] = images[0]
-        elif isinstance(images, str) and images:
-            fields["image_url"] = images
+    # Phase 3: Batch upsert with a fresh DB session
+    db_batch_size = 200
+    async with async_session_factory() as db:
+        for i in range(0, len(rows), db_batch_size):
+            batch = rows[i:i + db_batch_size]
+            stmt = pg_insert(SKUCache).values(batch)
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["gm_sku_id", "gm_customer_id"],
+                set_={col: stmt.excluded[col] for col in batch[0] if col not in ("gm_sku_id", "gm_customer_id")},
+            )
+            await db.execute(stmt)
+            if (i + db_batch_size) % 1000 < db_batch_size:
+                logger.info("Upserted %d/%d SKUs", min(i + db_batch_size, len(rows)), len(rows))
 
-        # Upsert: update if exists, insert if new
-        existing = await db.execute(
-            select(SKUCache).where(SKUCache.gm_sku_id == gm_id)
-        )
-        sku = existing.scalar_one_or_none()
+        await db.commit()
 
-        if sku:
-            for k, v in fields.items():
-                setattr(sku, k, v)
-        else:
-            sku = SKUCache(gm_sku_id=gm_id, aliases=[], **fields)
-            db.add(sku)
-        count += 1
-
-    await db.commit()
-    msg = f"Synced {count} SKUs"
+    msg = f"Synced {len(rows)} SKUs"
     if customer_id:
         msg += f" for customer {customer_id}"
-    return SyncResult(synced=count, message=msg)
+    logger.info(msg)
+    return SyncResult(synced=len(rows), message=msg)
 
 
 @router.post("/import-csv", response_model=SyncResult)

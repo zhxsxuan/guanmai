@@ -48,3 +48,5 @@ tech_spec_content.txt
 
 # Static files (generated)
 backend/static/images/
+
+operator/
