@@ -111,8 +111,8 @@ class DifyHistoryClient:
     ) -> list[dict]:
         """GET /v1/messages — fetch messages from a conversation.
 
-        Dify returns messages in reverse chronological order (newest first),
-        so we reverse to get chronological order.
+        Dify returns messages in chronological order (oldest first),
+        which is what we want for the LLM context.
         """
         try:
             async with httpx.AsyncClient(
@@ -134,7 +134,7 @@ class DifyHistoryClient:
 
             # Convert to simple role/content format, chronological order
             result = []
-            for msg in reversed(raw_messages):
+            for msg in raw_messages:
                 query = (msg.get("query") or "").strip()
                 answer = (msg.get("answer") or "").strip()
                 if query:

@@ -49,7 +49,7 @@ class SubscriptionPayload(BaseModel):
     timestamp: int = Field(0, description="Unix 时间戳")
     session: str = Field(..., description="会话名 (群名)")
     sender: str = Field(..., description="发送人昵称")
-    sender_remark: str = Field("", description="发送人备注名")
+    sender_remark: str | None = Field("", description="发送人备注名")
     source_type: str = Field("friend", description="消息来源类型")
     content: str = Field("", description="文本内容 / 图片路径")
     message_type: str = Field("text", description="text | image")

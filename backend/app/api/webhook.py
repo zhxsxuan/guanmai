@@ -287,6 +287,18 @@ async def receive_subscription_message(
     logger.info("Subscription webhook: group='%s' user='%s' type='%s'",
                 group_id, user_id, data.message_type)
 
+    # ── Cooperative routing: text handled by Dify, images here ────
+    if data.message_type == "text" and settings.use_dify:
+        logger.info(
+            "Skipping text in subscription (Dify handles text): '%s'",
+            data.content[:60],
+        )
+        return WebhookResponse(
+            status="skipped",
+            task_id="",
+            message="文字消息由 Dify 路径处理",
+        )
+
     # ── 2. Idempotency ────────────────────────────────────────────────
     # Use timestamp + session + sender as unique key
     idempotency_key = f"sub:{data.timestamp}:{data.session}:{data.sender}:{data.content[:50]}"

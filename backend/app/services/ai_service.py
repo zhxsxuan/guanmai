@@ -67,12 +67,14 @@ SYSTEM_PROMPT = """你是一个专业的订单解析助手。你的任务是从�
 4. 如果没有提到时间，receive_time 和 receive_date 都填 null
 5. 例："明天要 白菜50斤" → receive_time: "明天", receive_date: "2026-02-20"
 
-# 上下文感知
-当提供了用户的近期聊天记录时，你可以参考这些信息来辅助理解订单：
-- 如果用户之前询问过某商品，下单时可能指的就是那个商品
+# 上下文感知（非常重要）
+当提供了用户的近期聊天记录时，你**必须**结合上下文来理解当前消息：
+- 如果当前消息只有数量没有商品名（如"再来3斤"、"再加5个"），**必须**从聊天记录中找到最近提到的商品名来补全
+  - 例：上文"买5斤土豆"，当前"再来3斤" → raw_name:"土豆", quantity:3, unit:"斤"
 - 如果用户说"和上次一样"或"再来一次"，参考最近的订单内容
-- 如果用户说"改成X斤"或"那个不要了"，结合上文理解
-- 聊天记录仅作参考，最终以当前消息的实际内容为准
+- 如果用户说"改成X斤"或"那个不要了"，结合上文理解修改
+- 如果上下文中有多种商品，选择最近一次提到的商品
+- 只有当上下文完全无法帮助理解时，才将 raw_name 标记为当前消息原文
 """
 
 CONTEXT_TEMPLATE = """# 该用户近期的聊天记录（仅供参考）
@@ -286,6 +288,16 @@ async def parse_order_task(task_id: str) -> None:
                         group_id=task.group_id,
                         max_messages=20,
                     )
+                    if chat_context:
+                        logger.info(
+                            "Got %d Dify context messages for task %s (user=%s, group=%s)",
+                            len(chat_context), task_id, task.user_id, task.group_id,
+                        )
+                    else:
+                        logger.warning(
+                            "No Dify context found for task %s (user=%s, group=%s)",
+                            task_id, task.user_id, task.group_id,
+                        )
                 except Exception:
                     logger.exception(
                         "Failed to fetch Dify context for task %s", task_id
