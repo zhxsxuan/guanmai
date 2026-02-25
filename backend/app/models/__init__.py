@@ -3,5 +3,6 @@
 from app.models.order_task import Base, OrderTask, TaskStatus
 from app.models.merchant import GroupBinding, Merchant, User, UserRole
 from app.models.sku import SKUCache
+from app.models.chat_message import ChatMessage
 
-__all__ = ["Base", "GroupBinding", "Merchant", "OrderTask", "SKUCache", "TaskStatus", "User", "UserRole"]
+__all__ = ["Base", "ChatMessage", "GroupBinding", "Merchant", "OrderTask", "SKUCache", "TaskStatus", "User", "UserRole"]

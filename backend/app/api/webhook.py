@@ -1,9 +1,8 @@
 """Webhook API endpoints for receiving WeChat messages.
 
-Three entry points:
+Two entry points:
     1. POST /webhook/message       — original direct webhook (event_id based)
-    2. POST /webhook/dify          — Dify Chatflow HTTP node (message_id based)
-    3. POST /webhook/subscription  — operator subscription_url (text + image)
+    2. POST /webhook/subscription  — operator subscription_url (text + image)
 """
 
 import asyncio
@@ -23,14 +22,11 @@ from app.database import get_db
 from app.models.merchant import GroupBinding
 from app.models.order_task import OrderTask, TaskStatus
 from app.schemas.webhook import (
-    DifyValidatePayload,
-    DifyValidateResponse,
-    DifyWebhookPayload,
     SubscriptionPayload,
     WebhookMessage,
     WebhookResponse,
 )
-from app.services.ai_service import parse_order_task
+from app.services.ai_service import classify_intent, IntentResult, parse_order_task
 
 logger = logging.getLogger(__name__)
 
@@ -224,134 +220,7 @@ async def receive_message(
     )
 
 
-# ── 2. Dify Chatflow webhook ─────────────────────────────────────────
-
-@router.post("/dify", response_model=WebhookResponse, status_code=status.HTTP_201_CREATED)
-async def receive_dify_message(
-    data: DifyWebhookPayload,
-    db: AsyncSession = Depends(get_db),
-) -> WebhookResponse:
-    """Receive an order message forwarded by Dify Chatflow.
-
-    Dify sends this when it classifies a message as '下单'.
-    The user field is formatted as 'wxbot:{session}::{sender}'.
-    """
-
-    # ── 1. Parse user → group_id + user_id ────────────────────────────
-    group_id, user_id = _parse_operator_user(data.user)
-    if not group_id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"无法从 user 字段解析群名: {data.user}",
-        )
-
-    logger.info("Dify webhook: group='%s' user='%s' query='%s'",
-                group_id, user_id, data.query[:60])
-
-    # ── 2. Idempotency via message_id ─────────────────────────────────
-    event_uuid = _deterministic_uuid(f"dify:{data.message_id}")
-
-    existing = await db.execute(
-        select(OrderTask).where(OrderTask.source_event_id == event_uuid)
-    )
-    existing_task = existing.scalar_one_or_none()
-    if existing_task is not None:
-        logger.info("Duplicate Dify message_id %s, returning existing task", data.message_id)
-        return WebhookResponse(
-            status="duplicate",
-            task_id=str(existing_task.id),
-            message="消息已处理过（幂等返回）",
-        )
-
-    # ── 3. Group binding check ────────────────────────────────────────
-    binding_result = await db.execute(
-        select(GroupBinding).where(GroupBinding.wx_group_id == group_id)
-    )
-    binding = binding_result.scalar_one_or_none()
-    if binding is None:
-        logger.warning("Dify message from unbound group '%s', skipping", group_id)
-        return WebhookResponse(
-            status="skipped",
-            task_id="",
-            message=f"该群未绑定商户 (group: {group_id})",
-        )
-
-    # ── 4. Create order task ──────────────────────────────────────────
-    task = OrderTask(
-        source_event_id=event_uuid,
-        merchant_id=binding.merchant_id,
-        group_id=group_id,
-        user_id=user_id,
-        message_type="text",
-        raw_text=_normalize_text(data.query),
-        status=TaskStatus.PENDING_MANUAL_SKU if data.force_manual else TaskStatus.PENDING,
-    )
-    db.add(task)
-    await db.commit()
-    await db.refresh(task)
-
-    task_id_str = str(task.id)
-    logger.info("Created task %s from Dify for group '%s' (merchant %s)",
-                task_id_str, group_id, binding.merchant_id)
-
-    # ── 5. Async AI parsing or Manual Hang ────────────────────────────
-    if data.force_manual:
-        logger.info("Task %s is paused waiting for manual SKU addition", task_id_str)
-        return WebhookResponse(
-            status="accepted",
-            task_id=task_id_str,
-            message="多次识别失败，订单已转交人工核对补充",
-        )
-    else:
-        asyncio.create_task(parse_order_task(task_id_str))
-        return WebhookResponse(
-            status="accepted",
-            task_id=task_id_str,
-            message="订单消息已接收，正在处理",
-        )
-
-
-@router.post("/dify/validate", response_model=DifyValidateResponse)
-async def validate_dify_message(
-    data: DifyValidatePayload,
-    db: AsyncSession = Depends(get_db),
-) -> DifyValidateResponse:
-    """Validate an order message from Dify before submitting.
-    
-    Used by Dify HTTP node to check if the order is clear enough
-    (has quantities, SKUs exist) before confirming.
-    """
-    from app.schemas.webhook import DifyValidateResponse
-    from app.services.ai_service import validate_order_text
-
-    # 1. Parse user → group_id
-    group_id, _ = _parse_operator_user(data.user)
-    if not group_id:
-        return DifyValidateResponse(
-            is_valid=False,
-            reply_suggest="系统错误：无法识别群名。",
-        )
-
-    # 2. Group binding check to get customer_id and salemenu_ids
-    binding_result = await db.execute(
-        select(GroupBinding)
-        .where(GroupBinding.wx_group_id == group_id)
-    )
-    binding = binding_result.scalar_one_or_none()
-    customer_id = binding.gm_customer_id if binding else None
-    salemenu_ids = binding.salemenu_ids if binding else None
-
-    # 3. Stateless validation
-    result = await validate_order_text(_normalize_text(data.query), customer_id, salemenu_ids=salemenu_ids)
-    
-    return DifyValidateResponse(
-        is_valid=result["is_valid"],
-        reply_suggest=result["reply_suggest"],
-        parsed_items=result["parsed_items"],
-    )
-
-
-# ── 3. Operator subscription_url webhook ─────────────────────────────
+# ── 2. Operator subscription_url webhook ─────────────────────────────
 
 @router.post("/subscription", response_model=WebhookResponse, status_code=status.HTTP_201_CREATED)
 async def receive_subscription_message(
@@ -361,9 +230,15 @@ async def receive_subscription_message(
     """Receive a message from operator's subscription_url.
 
     Handles both text and image messages.
+    Text messages go through intent classification first.
     Image messages include base64-encoded data — we decode and save locally,
     then trigger OCR → AI parsing.
     """
+
+    # ── 0. Skip bot's own messages ────────────────────────────────────
+    sender = (data.sender or "").strip()
+    if sender.lower() in ("self", ""):
+        return WebhookResponse(status="skipped", task_id="", message="忽略自己发送的消息")
 
     # ── 1. Parse group & user ─────────────────────────────────────────
     group_id = data.session.strip()
@@ -377,17 +252,45 @@ async def receive_subscription_message(
     logger.info("Subscription webhook: group='%s' user='%s' type='%s'",
                 group_id, user_id, data.message_type)
 
-    # ── Cooperative routing: text handled by Dify, images here ────
-    if data.message_type == "text" and settings.use_dify:
-        logger.info(
-            "Skipping text in subscription (Dify handles text): '%s'",
-            data.content[:60],
-        )
-        return WebhookResponse(
-            status="skipped",
-            task_id="",
-            message="文字消息由 Dify 路径处理",
-        )
+    # ── 1.5. Save user message + intent classification for text ─────────
+    if data.message_type == "text":
+        content = _normalize_text(data.content)
+        if not content:
+            return WebhookResponse(status="skipped", task_id="", message="空消息")
+
+        # Save user message to chat history
+        from app.services.context_service import save_message, get_recent_chat, format_chat_history
+        await save_message(db, group_id, user_id, "user", content)
+
+        # Build chat context for intent classification
+        chat_history = await get_recent_chat(db, group_id, user_id, limit=10)
+        # Exclude the message we just saved (it's the last one)
+        chat_ctx = format_chat_history(chat_history[:-1]) if len(chat_history) > 1 else None
+
+        intent, reason = await classify_intent(content=content, chat_context=chat_ctx)
+        logger.info("Intent classification: %s (reason: %s) for text: '%s'",
+                    intent.value, reason, content[:60])
+
+        if intent == IntentResult.NOT_ORDER:
+            return WebhookResponse(status="skipped", task_id="", message="非订单消息，已忽略")
+
+        if intent == IntentResult.UNCERTAIN:
+            reply = "您好，请问这条消息是要下单吗？如需下单请直接发送商品名称和数量。"
+            asyncio.create_task(
+                notify_wechat_group(
+                    session=group_id,
+                    content=reply,
+                    at=[user_id] if user_id and user_id != "unknown" else None,
+                )
+            )
+            await save_message(db, group_id, user_id, "assistant", reply)
+            return WebhookResponse(status="skipped", task_id="", message="意图不确定，已发确认消息")
+
+        # intent == ORDER → continue to create task (parse_order_task will send detailed reply)
+    elif data.message_type == "image":
+        # Save image receipt to chat history
+        from app.services.context_service import save_message
+        await save_message(db, group_id, user_id, "user", "[图片消息]")
 
     # ── 2. Idempotency ────────────────────────────────────────────────
     # Use timestamp + session + sender as unique key

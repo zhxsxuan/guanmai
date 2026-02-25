@@ -56,10 +56,5 @@ class Settings(BaseSettings):
     # SKU matching
     sku_match_threshold: float = 0.7  # Below this → needs human review
 
-    # Dify (fetch user chat history for context-aware parsing)
-    dify_api_base_url: str = ""       # e.g. http://network.jancsitech.net:1210/v1
-    dify_api_key: str = ""            # Dify app secret key (app-xxxx)
-    use_dify: bool = False            # True=fetch Dify context, False=stateless
-
 
 settings = Settings()

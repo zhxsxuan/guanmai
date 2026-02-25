@@ -18,6 +18,7 @@ Output format matches tech spec:
     }
 """
 
+import enum
 import json
 import logging
 from uuid import UUID
@@ -31,6 +32,103 @@ from app.models.order_task import OrderTask, TaskStatus
 from app.services.ocr_service import get_ocr_provider
 
 logger = logging.getLogger(__name__)
+
+
+# ── Intent Classification ───────────────────────────────────────────────
+
+class IntentResult(str, enum.Enum):
+    """Three-way intent classification result."""
+    ORDER = "order"
+    NOT_ORDER = "not_order"
+    UNCERTAIN = "uncertain"
+
+
+INTENT_CLASSIFY_PROMPT = """你是一个餐饮供应链群聊消息分类助手。
+判断以下消息是否是"下单/订货/点菜"类消息。
+
+这是一个食品/食材采购场景。系统后续会对订单内容做详细校验和反馈，所以分类时应偏向宽松。
+
+判定规则：
+- ORDER: 消息中包含商品名（或疑似商品名）+数量，或明确表示要下单、订货、要货。即使部分内容可能有错别字，只要整体看起来像是在下单就判ORDER。
+- NOT_ORDER: 明显是闲聊、问候、表情、感谢、与采购完全无关的消息。
+- UNCERTAIN: 仅在以下情况使用：消息只提到了商品但完全没有数量，且无法判断是下单还是询价。
+
+重要：偏向宽松判定。有疑问时优先判ORDER，系统会通过后续反馈让用户确认。
+
+严格输出JSON：{"intent": "ORDER或NOT_ORDER或UNCERTAIN", "reason": "简要理由"}
+"""
+
+
+async def classify_intent(
+    content: str | None = None,
+    img_bytes: bytes | None = None,
+    media_type: str = "image/jpeg",
+    chat_context: str | None = None,
+) -> tuple[IntentResult, str]:
+    """Three-way intent classification for incoming messages.
+
+    Returns (intent, reason).
+    """
+    if not settings.llm_api_key:
+        logger.warning("LLM API key not configured, defaulting to ORDER")
+        return IntentResult.ORDER, "LLM not configured, assuming order"
+
+    if content:
+        # Text classification — include chat context if available
+        user_msg = content
+        if chat_context:
+            user_msg = f"# 近期聊天记录（参考上下文）\n{chat_context}\n\n# 当前消息\n{content}"
+        messages = [
+            {"role": "system", "content": INTENT_CLASSIFY_PROMPT},
+            {"role": "user", "content": user_msg},
+        ]
+    elif img_bytes:
+        # Image classification (reuse existing _classify_image logic)
+        is_order, reason = await _classify_image(img_bytes, media_type)
+        if is_order:
+            return IntentResult.ORDER, reason
+        return IntentResult.NOT_ORDER, reason
+    else:
+        return IntentResult.NOT_ORDER, "empty message"
+
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {settings.llm_api_key}",
+    }
+    payload = {
+        "model": settings.llm_model,
+        "messages": messages,
+        "temperature": 0.1,
+        "max_tokens": 200,
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(
+                f"{settings.llm_api_base_url}/chat/completions",
+                headers=headers,
+                json=payload,
+            )
+            resp.raise_for_status()
+            result_text = resp.json()["choices"][0]["message"]["content"]
+
+        parsed = json.loads(_strip_llm_fences(result_text))
+        intent_str = str(parsed.get("intent", "")).upper()
+        reason = str(parsed.get("reason", ""))
+
+        if intent_str == "ORDER":
+            return IntentResult.ORDER, reason
+        elif intent_str == "NOT_ORDER":
+            return IntentResult.NOT_ORDER, reason
+        elif intent_str == "UNCERTAIN":
+            return IntentResult.UNCERTAIN, reason
+        else:
+            logger.warning("Unknown intent '%s', defaulting to UNCERTAIN", intent_str)
+            return IntentResult.UNCERTAIN, f"unknown intent: {intent_str}"
+
+    except Exception:
+        logger.exception("Intent classification failed, defaulting to ORDER")
+        return IntentResult.ORDER, "classification failed, assuming order"
 
 # 鈹€鈹€ LLM System Prompt 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
@@ -112,15 +210,6 @@ NO_CONTEXT_TEMPLATE = """璇蜂粠浠ヤ笅娑堟伅涓彁鍙栬璐晢�
 {text}"""
 
 # 鈹€鈹€ LLM Client 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
-
-
-def _format_context(chat_history: list[dict]) -> str:
-    """Format Dify chat history into readable text for the LLM."""
-    lines = []
-    for msg in chat_history:
-        role = "user" if msg["role"] == "user" else "assistant"
-        lines.append(f"{role}: {msg['content']}")
-    return "\n".join(lines)
 
 
 def _parse_llm_json(content: str) -> dict:
@@ -322,7 +411,9 @@ def _apply_fallback(
 
 
 async def _call_llm(
-    text: str, chat_context: list[dict] | None = None
+    text: str,
+    chat_context: str | None = None,
+    order_habits: str | None = None,
 ) -> dict:
     """Call LLM API to parse order text into structured items."""
     if not settings.llm_api_key:
@@ -330,9 +421,7 @@ async def _call_llm(
         return {"items": []}
 
     if chat_context:
-        context_str = _format_context(chat_context)
-        user_content = CONTEXT_TEMPLATE.format(context=context_str, text=text)
-        logger.info("LLM call with %d context messages", len(chat_context))
+        user_content = CONTEXT_TEMPLATE.format(context=chat_context, text=text)
     else:
         user_content = NO_CONTEXT_TEMPLATE.format(text=text)
 
@@ -341,10 +430,15 @@ async def _call_llm(
         "Authorization": f"Bearer {settings.llm_api_key}",
     }
 
+    # Inject order habits into system prompt if available
+    sys_prompt = SYSTEM_PROMPT + "\n\n" + MULTI_GROUP_PROMPT
+    if order_habits:
+        sys_prompt += f"\n\n# 该客户的历史下单习惯（用于辅助理解商品名）\n{order_habits}"
+
     payload = {
         "model": settings.llm_model,
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT + "\n\n" + MULTI_GROUP_PROMPT},
+            {"role": "system", "content": sys_prompt},
             {"role": "user", "content": user_content},
         ],
         "temperature": 0.1,
@@ -365,7 +459,8 @@ async def _call_llm(
 
 async def _call_llm_with_image(
     img_bytes: bytes, media_type: str,
-    chat_context: list[dict] | None = None,
+    chat_context: str | None = None,
+    order_habits: str | None = None,
 ) -> dict:
     """Call a vision LLM to directly extract order items from an image.
 
@@ -389,11 +484,7 @@ async def _call_llm_with_image(
     # Build user content with image
     user_text = "Please extract all order items from this image."
     if chat_context:
-        context_str = _format_context(chat_context)
-        user_text = (
-            f"# Recent chat context (reference only)\\n{context_str}\\n\\n"
-            "# Please extract all order items from this image."
-        )
+        user_text = f"# 近期聊天记录（参考上下文）\n{chat_context}\n\n# 请从图片中提取所有订购商品信息。"
 
     user_content = [
         {"type": "text", "text": user_text},
@@ -405,10 +496,14 @@ async def _call_llm_with_image(
         "Authorization": f"Bearer {api_key}",
     }
 
+    sys_prompt = SYSTEM_PROMPT + "\n\n" + MULTI_GROUP_PROMPT
+    if order_habits:
+        sys_prompt += f"\n\n# 该客户的历史下单习惯\n{order_habits}"
+
     payload = {
         "model": model,
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT + "\n\n" + MULTI_GROUP_PROMPT},
+            {"role": "system", "content": sys_prompt},
             {"role": "user", "content": user_content},
         ],
         "temperature": 0.1,
@@ -441,7 +536,9 @@ IMAGE_CLASSIFY_PROMPT = """鍒ゆ柇杩欏紶鍥剧墖鏄惁鍖呭惈璁㈣�
 """
 
 
-async def _classify_image(img_bytes: bytes, media_type: str) -> tuple[bool, str]:
+async def _classify_image(
+    img_bytes: bytes, media_type: str, chat_context: str | None = None
+) -> tuple[bool, str]:
     """Classify whether an image contains order information.
 
     Returns (is_order, reason).
@@ -464,12 +561,16 @@ async def _classify_image(img_bytes: bytes, media_type: str) -> tuple[bool, str]
         "Authorization": f"Bearer {api_key}",
     }
 
+    user_content_text = IMAGE_CLASSIFY_PROMPT
+    if chat_context:
+        user_content_text = f"# 近期聊天记录（参考上下文）\n{chat_context}\n\n{IMAGE_CLASSIFY_PROMPT}"
+
     payload = {
         "model": model,
         "messages": [
             {"role": "system", "content": "You are an image classification assistant."},
             {"role": "user", "content": [
-                {"type": "text", "text": IMAGE_CLASSIFY_PROMPT},
+                {"type": "text", "text": user_content_text},
                 {"type": "image_url", "image_url": {"url": data_uri}},
             ]},
         ],
@@ -532,6 +633,12 @@ async def parse_order_task(task_id: str) -> None:
             img_bytes = None
             media_type = ""
 
+            # ── Fetch chat context + order habits (once for all paths) ────
+            from app.services.context_service import build_context, save_message
+            chat_ctx_str, habits_str = await build_context(
+                db, task.group_id, task.user_id
+            )
+
             if task.message_type == "text":
                 text_to_parse = task.raw_text or ""
 
@@ -549,6 +656,7 @@ async def parse_order_task(task_id: str) -> None:
                         content="图片数据缺失，请重新发送。",
                         at=[user_id_copy] if user_id_copy else None,
                     )
+                    await save_message(db, group_id_copy, user_id_copy, "assistant", "图片数据缺失，请重新发送。")
                     return
 
                 # Download and save a local copy for frontend display
@@ -565,57 +673,26 @@ async def parse_order_task(task_id: str) -> None:
                 task.raw_media_url = f"/static/images/{img_filename}"
                 logger.info("Saved image to %s", img_path)
 
-                # 鈹€鈹€ Image intent classification 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
-                is_order, classify_reason = await _classify_image(img_bytes, media_type)
+                # ── Image intent classification ──────────────────────────
+                is_order, classify_reason = await _classify_image(img_bytes, media_type, chat_context=chat_ctx_str)
                 if not is_order:
                     logger.info(
                         "Image is NOT an order for task %s: %s", task_id, classify_reason
                     )
-                    # Reply first, then remove the task entirely
-                    group_id_copy = task.group_id
-                    user_id_copy = task.user_id
-                    from app.api.webhook import notify_wechat_group
-                    await notify_wechat_group(
-                        session=group_id_copy,
-                        content="这张图片看起来不是订购清单哦~ 如需下单，请发送包含商品名称和数量的图片或文字。",
-                        at=[user_id_copy] if user_id_copy else None,
-                    )
+                    # Silently delete the task — no reply for non-order images
                     await db.delete(task)
                     await db.commit()
                     logger.info("Deleted non-order task %s", task_id)
                     return
-            # 鈹€鈹€ Fetch Dify chat context if enabled 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
-            chat_context = None
-            if settings.use_dify and settings.dify_api_key:
-                try:
-                    from app.services.dify_client import get_dify_client
-                    dify = get_dify_client()
-                    chat_context = await dify.get_user_context(
-                        user_id=task.user_id,
-                        group_id=task.group_id,
-                        max_messages=20,
-                    )
-                    if chat_context:
-                        logger.info(
-                            "Got %d Dify context messages for task %s (user=%s, group=%s)",
-                            len(chat_context), task_id, task.user_id, task.group_id,
-                        )
-                    else:
-                        logger.warning(
-                            "No Dify context found for task %s (user=%s, group=%s)",
-                            task_id, task.user_id, task.group_id,
-                        )
-                except Exception:
-                    logger.exception(
-                        "Failed to fetch Dify context for task %s", task_id
-                    )
 
-            # 鈹€鈹€ 3. Call AI for structured extraction 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+            # ── 3. Call AI for structured extraction ──────────────────────
             if task.message_type == "image" and img_bytes:
                 # Direct vision: send image to multimodal LLM
                 logger.info("Using direct vision LLM for image task %s", task_id)
                 llm_result = await _call_llm_with_image(
-                    img_bytes, media_type, chat_context
+                    img_bytes, media_type,
+                    chat_context=chat_ctx_str,
+                    order_habits=habits_str,
                 )
             else:
                 # Text path
@@ -625,7 +702,11 @@ async def parse_order_task(task_id: str) -> None:
                     return
                 logger.info("Starting AI parsing for task %s: '%s'",
                             task_id, text_to_parse[:100])
-                llm_result = await _call_llm(text_to_parse, chat_context)
+                llm_result = await _call_llm(
+                    text_to_parse,
+                    chat_context=chat_ctx_str,
+                    order_habits=habits_str,
+                )
 
             # 4. Build normalized item payload
             def _normalize_items(raw_items: list[dict]) -> list[dict]:
@@ -746,40 +827,119 @@ async def parse_order_task(task_id: str) -> None:
                     logger.warning("Failed to send no-items reply for task %s", task_id)
                 return
 
-            # 7. Update task status and result
-            task.ai_result_json = ai_result
+            # 7. Categorize items for status decision
+            has_issues = False
+            CONFIRM_THRESHOLD = 0.9  # Must be >= this to auto-confirm
             if matched_items:
-                task.status = TaskStatus.REVIEWING
+                threshold = settings.sku_match_threshold
+                for item in matched_items:
+                    sku_id = item.get("suggest_sku_id")
+                    conf = item.get("confidence", 0)
+                    qty = item.get("quantity")
+                    if qty is None or not sku_id or conf < CONFIRM_THRESHOLD:
+                        has_issues = True
+                        break
+
+            # 8. Build categorized feedback reply
+            from app.api.webhook import notify_wechat_group
+            threshold = settings.sku_match_threshold
+
+            ok_lines: list[str] = []
+            fuzzy_lines: list[str] = []  # matched but low confidence
+            warn_lines: list[str] = []
+            q_lines: list[str] = []
+
+            for item in matched_items:
+                raw = item.get("raw_name", "?")
+                qty = item.get("quantity")
+                unit = item.get("unit") or ""
+                sku_name = item.get("suggest_sku_name")
+                sku_id = item.get("suggest_sku_id")
+                conf = item.get("confidence", 0)
+
+                qty_str = f" {qty}{unit}" if qty else ""
+
+                if qty is None:
+                    q_lines.append(f"  {raw} → 请补充数量")
+                elif sku_id and conf >= CONFIRM_THRESHOLD:
+                    ok_lines.append(f"  {raw}{qty_str} → {sku_name}")
+                elif sku_id and conf >= threshold:
+                    fuzzy_lines.append(f"  {raw}{qty_str} → {sku_name}？(不确定)")
+                else:
+                    warn_lines.append(f"  {raw}{qty_str} → 未匹配到商品")
+
+            n_ok = len(ok_lines)
+            n_fuzzy = len(fuzzy_lines)
+            n_warn = len(warn_lines)
+            n_q = len(q_lines)
+            total = n_ok + n_fuzzy + n_warn + n_q
+
+            if has_issues and matched_items:
+                # ── Issues found: send feedback, DELETE task ──────────────
+                group_id_copy = task.group_id
+                user_id_copy = task.user_id
+                await db.delete(task)
+                await db.commit()
+                logger.info(
+                    "Deleted task %s: %d ok, %d fuzzy, %d unmatched, %d missing qty",
+                    task_id, n_ok, n_fuzzy, n_warn, n_q,
+                )
+
+                parts: list[str] = []
+                if ok_lines:
+                    parts.append("已匹配：\n" + "\n".join(ok_lines))
+                if fuzzy_lines:
+                    parts.append("需确认：\n" + "\n".join(fuzzy_lines))
+                if warn_lines:
+                    parts.append("未匹配：\n" + "\n".join(warn_lines))
+                if q_lines:
+                    parts.append("缺少数量：\n" + "\n".join(q_lines))
+
+                summary = f"共 {total} 项，{n_ok} 项已匹配"
+                if n_fuzzy:
+                    summary += f"，{n_fuzzy} 项需确认"
+                if n_warn:
+                    summary += f"，{n_warn} 项未匹配"
+                if n_q:
+                    summary += f"，{n_q} 项缺数量"
+
+                reply = "\n".join(parts) + f"\n---\n{summary}\n请修正后重新发送。"
+                try:
+                    await notify_wechat_group(
+                        session=group_id_copy,
+                        content=reply,
+                        at=[user_id_copy] if user_id_copy else None,
+                    )
+                    # Save bot reply to chat history
+                    await save_message(db, group_id_copy, user_id_copy, "assistant", reply)
+                except Exception:
+                    logger.warning("Failed to send feedback reply for task %s", task_id)
+                return
+
+            # ── All matched: save task with REVIEWING status ─────────────
+            task.ai_result_json = ai_result
+            task.status = TaskStatus.REVIEWING
             await db.commit()
 
             logger.info(
-                "AI parsing complete for task %s: %d items extracted",
-                task_id,
-                len(matched_items),
+                "AI parsing complete for task %s: %d items, all matched",
+                task_id, len(matched_items),
             )
 
-            # 8. Reply to user (for images with items)
-            if task.message_type == "image" and matched_items:
-                from app.api.webhook import notify_wechat_group
-                summary_parts = []
-                for item in matched_items[:5]:
-                    name = item.get("raw_name", "")
-                    qty = item.get("quantity", "")
-                    unit = item.get("unit", "")
-                    if qty:
-                        summary_parts.append(f"{name} {qty}{unit}")
-                    else:
-                        summary_parts.append(name)
-                summary = ", ".join(summary_parts)
-                if len(matched_items) > 5:
-                    summary += f" 等共{len(matched_items)}项"
-                reply = f"已识别到 {len(matched_items)} 个商品({summary})，正在生成订单，请到审核后台确认。"
+            if matched_items:
+                parts_ok: list[str] = []
+                if ok_lines:
+                    parts_ok.append("已匹配：\n" + "\n".join(ok_lines))
+                summary_ok = f"共 {total} 项，全部匹配成功"
+                reply = "\n".join(parts_ok) + f"\n---\n{summary_ok}\n订单已创建，请到审核后台确认。"
                 try:
                     await notify_wechat_group(
                         session=task.group_id,
                         content=reply,
                         at=[task.user_id] if task.user_id else None,
                     )
+                    # Save bot reply to chat history
+                    await save_message(db, task.group_id, task.user_id, "assistant", reply)
                 except Exception:
                     logger.warning("Failed to send reply for task %s", task_id)
 
@@ -812,84 +972,4 @@ async def parse_order_task(task_id: str) -> None:
                     except Exception:
                         pass
 
-async def validate_order_text(text: str, customer_id: str | None, salemenu_ids: list[str] | None = None) -> dict:
-    """Stateless validator used by Dify pre-check."""
-    if not text.strip():
-        return {
-            "is_valid": False,
-            "reply_suggest": "内容为空，请重新发送您需要订购的商品及数量。",
-            "parsed_items": [],
-        }
 
-    llm_result = await _call_llm(text, chat_context=None)
-
-    def _normalize_items(raw_items: list[dict]) -> list[dict]:
-        normalized: list[dict] = []
-        for item in raw_items:
-            normalized.append({
-                "raw_name": item.get("raw_name", ""),
-                "quantity": item.get("quantity"),
-                "unit": item.get("unit"),
-                "suggest_sku_id": None,
-                "suggest_sku_name": None,
-                "confidence": 0.0,
-                "note": item.get("note"),
-            })
-        return normalized
-
-    stores = llm_result.get("stores") or []
-    if isinstance(stores, list) and stores:
-        parsed_items = []
-        for s in stores:
-            for item in s.get("items", []):
-                one = item.copy()
-                one["store_name"] = str(s.get("store_name", "")).strip()
-                parsed_items.append(one)
-        items = _normalize_items(parsed_items)
-    else:
-        items = _normalize_items(llm_result.get("items", []))
-
-    if not items:
-        return {
-            "is_valid": False,
-            "reply_suggest": "没有识别到任何商品信息，请直接发送商品名和数量，例如：白菜50斤。",
-            "parsed_items": [],
-        }
-
-    from app.database import async_session_factory
-    from app.services.sku_service import match_items as sku_match
-
-    async with async_session_factory() as db:
-        items = await sku_match(db, items, customer_id=customer_id, salemenu_ids=salemenu_ids)
-
-    invalid_reasons = []
-    match_threshold = settings.sku_match_threshold
-    for item in items:
-        raw_name = item.get("raw_name", "")
-        qty = item.get("quantity")
-        sku_id = item.get("suggest_sku_id")
-        conf = item.get("confidence", 0)
-
-        if qty is None:
-            invalid_reasons.append(f"【{raw_name}】缺少数量")
-        if not sku_id or conf < match_threshold:
-            invalid_reasons.append(f"未找到与【{raw_name}】匹配的商品")
-
-    if invalid_reasons:
-        num_reasons = len(invalid_reasons)
-        if num_reasons > 2:
-            suggest = "部分商品信息缺失或不存在：" + "；".join(invalid_reasons[:2]) + f" 等 {num_reasons} 个问题，请补充。"
-        else:
-            suggest = "；".join(invalid_reasons) + "，请补充或确认名称是否正确。"
-
-        return {
-            "is_valid": False,
-            "reply_suggest": suggest,
-            "parsed_items": items,
-        }
-
-    return {
-        "is_valid": True,
-        "reply_suggest": "",
-        "parsed_items": items,
-    }
