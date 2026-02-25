@@ -1,0 +1,31 @@
+Traceback (most recent call last):
+  File "D:\pageflux\guanmai\tests\run_test.py", line 3, in <module>
+    runpy.run_path('test_order_append.py', run_name='__main__')
+    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<frozen runpy>", line 287, in run_path
+  File "<frozen runpy>", line 98, in _run_module_code
+  File "<frozen runpy>", line 88, in _run_code
+  File "test_order_append.py", line 166, in <module>
+    asyncio.run(run_test())
+    ~~~~~~~~~~~^^^^^^^^^^^^
+  File "C:\Users\space\miniconda3\Lib\asyncio\runners.py", line 195, in run
+    return runner.run(main)
+           ~~~~~~~~~~^^^^^^
+  File "C:\Users\space\miniconda3\Lib\asyncio\runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "C:\Users\space\miniconda3\Lib\asyncio\base_events.py", line 725, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "test_order_append.py", line 81, in run_test
+    human_result=HumanEditResult(
+        items=[
+            ParsedItem(raw_name="白菜50斤", sku_id="SKU_1", sku_name="白菜", quantity=50, unit="斤")
+        ]
+    )
+  File "C:\Users\space\miniconda3\Lib\site-packages\pydantic\main.py", line 253, in __init__
+    validated_self = self.__pydantic_validator__.validate_python(data, self_instance=self)
+pydantic_core._pydantic_core.ValidationError: 1 validation error for HumanEditResult
+items.0
+  Input should be a valid dictionary or instance of HumanEditItem [type=model_type, input_value=ParsedItem(raw_name='白...t_price=None, note=None), input_type=ParsedItem]
+    For further information visit https://errors.pydantic.dev/2.11/v/model_type

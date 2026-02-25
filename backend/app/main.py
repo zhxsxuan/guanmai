@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.api.router import api_router
+from app.api.product_router import router as product_router
 from app.api.webhook import router as webhook_router
 from app.config import settings
 
@@ -29,6 +30,16 @@ app.add_middleware(
 # Register routes
 app.include_router(api_router)
 app.include_router(webhook_router, prefix="/api/v1")
+app.include_router(product_router, prefix="/api/v1")
+
+# Optional temporal router
+try:
+    from app.api.temporal import router as temporal_router
+
+    app.include_router(temporal_router, prefix="/api/v1")
+except ImportError:
+    print("Temporal router not found, skipping registration.")
+
 
 # Static files (for serving uploaded images, test images, etc.)
 _static_dir = os.path.join(os.path.dirname(__file__), "..", "static")

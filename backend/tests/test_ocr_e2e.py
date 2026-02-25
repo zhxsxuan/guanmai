@@ -95,7 +95,7 @@ def main():
     try:
         # 3. Login
         token = api("POST", "auth/login",
-                    {"username": "admin1", "password": "test123"})["access_token"]
+                    {"username": "testadmin", "password": "test123456"})["access_token"]
         try:
             api("POST", "merchant/group-bindings",
                 {"wx_group_id": "test_group_001", "group_name": "OCR test"},
@@ -124,7 +124,7 @@ def main():
             time.sleep(5)
             print(".", end="", flush=True)
             try:
-                task = api("GET", f"tasks/{task_id}", token=token)
+                task = api("GET", f"task/{task_id}", token=token)
                 if task.get("ai_result_json") and task["ai_result_json"].get("items"):
                     print(f" done! ({(i+1)*5}s)")
                     break
@@ -135,7 +135,7 @@ def main():
                 pass
         else:
             print(f" timeout!")
-            task = api("GET", f"tasks/{task_id}", token=token)
+            task = api("GET", f"task/{task_id}", token=token)
 
         # 6. Results
         print(f"\n{'=' * 60}")

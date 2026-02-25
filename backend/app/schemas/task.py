@@ -1,4 +1,4 @@
-"""Task-related Pydantic schemas (Request/Response DTOs)."""
+"""Task-related Pydantic schemas."""
 
 from datetime import datetime
 from enum import Enum
@@ -7,100 +7,98 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 
-# ── AI Parse Result (结构化输出) ──────────────────────────────────────
-
-
 class ParsedItem(BaseModel):
-    """Single parsed item from AI extraction."""
-
-    raw_name: str = Field(..., description="原始识别的商品名")
+    raw_name: str = Field(..., description="原始商品名")
     quantity: float | None = Field(None, description="数量")
     unit: str | None = Field(None, description="单位")
-    suggest_sku_id: str | None = Field(None, description="建议匹配的 SKU ID")
-    suggest_sku_name: str | None = Field(None, description="建议匹配的 SKU 名称")
-    confidence: float = Field(0.0, ge=0.0, le=1.0, description="匹配置信度 0.0-1.0")
-    unit_price: float | None = Field(None, description="单价 (元)")
+    suggest_sku_id: str | None = Field(None, description="建议SKU ID")
+    suggest_sku_name: str | None = Field(None, description="建议SKU名称")
+    confidence: float = Field(0.0, ge=0.0, le=1.0, description="匹配置信度")
+    unit_price: float | None = Field(None, description="单价")
     note: str | None = Field(None, description="备注")
+
+
+class ParsedStore(BaseModel):
+    store_name: str = Field(..., description="识别到的门店名称")
+    items: list[ParsedItem] = Field(default_factory=list)
+
+
+class ParsedDateGroup(BaseModel):
+    """A group of items sharing the same (date, store) combination."""
+    receive_date: str | None = Field(None, description="该组收货日期 YYYY-MM-DD")
+    store_name: str = Field("默认", description="门店名")
+    items: list[ParsedItem] = Field(default_factory=list)
 
 
 class AIParseResult(BaseModel):
-    """AI parse result containing a list of parsed items."""
-
     items: list[ParsedItem] = Field(default_factory=list)
+    stores: list[ParsedStore] | None = Field(None, description="多门店结构(兼容)")
+    date_groups: list[ParsedDateGroup] | None = Field(None, description="多日期+多门店分组")
     raw_text: str = Field("", description="OCR/原始文本")
-    receive_time: str | None = Field(None, description="AI 提取的收货时间原始表述")
-    receive_date: str | None = Field(None, description="AI 推算的收货日期 (YYYY-MM-DD)")
-
-
-# ── Human Edit Result (人工修正) ──────────────────────────────────────
+    receive_time: str | None = Field(None, description="识别到的收货时间")
+    receive_date: str | None = Field(None, description="识别到的收货日期")
 
 
 class HumanEditItem(BaseModel):
-    """Single item after human editing."""
-
-    sku_id: str = Field(..., description="确认的 SKU ID")
-    sku_name: str = Field(..., description="确认的 SKU 名称")
-    quantity: float = Field(..., gt=0, description="确认的数量")
-    unit: str = Field(..., description="确认的单位")
-    unit_price: float | None = Field(None, description="单价 (元)")
+    sku_id: str = Field(..., description="确认SKU ID")
+    sku_name: str = Field(..., description="确认SKU名称")
+    quantity: float = Field(..., gt=0, description="确认数量")
+    unit: str = Field(..., description="确认单位")
+    unit_price: float | None = Field(None, description="单价")
     note: str | None = Field(None, description="备注")
 
 
-class HumanEditResult(BaseModel):
-    """Human-edited result for the order."""
-
+class HumanEditStore(BaseModel):
+    store_name: str = Field(..., description="门店名")
     items: list[HumanEditItem] = Field(default_factory=list)
 
 
-# ── Task Status ──────────────────────────────────────────────────────
+class HumanDateGroup(BaseModel):
+    """Human-edited group for one (date, store) combination."""
+    receive_date: str | None = Field(None, description="收货日期 YYYY-MM-DD")
+    store_name: str = Field("默认", description="门店名")
+    items: list[HumanEditItem] = Field(default_factory=list)
+
+
+class HumanEditResult(BaseModel):
+    items: list[HumanEditItem] = Field(default_factory=list)
+    stores: list[HumanEditStore] | None = Field(None, description="多门店人工修正(兼容)")
+    date_groups: list[HumanDateGroup] | None = Field(None, description="多日期+多门店分组")
 
 
 class TaskStatusEnum(str, Enum):
-    """Task status values (mirrors ORM enum)."""
-
     PENDING = "pending"
+    PENDING_MANUAL_SKU = "pending_manual_sku"
+    PENDING_MANUAL_STORE = "pending_manual_store"
     REVIEWING = "reviewing"
     SUBMITTED = "submitted"
     DONE = "done"
     FAILED = "failed"
 
 
-# ── Request Schemas ──────────────────────────────────────────────────
-
-
 class TaskCreate(BaseModel):
-    """Request body to create a new task (for testing / manual creation)."""
-
-    source_event_id: UUID = Field(..., description="幂等: 来源事件ID")
-    group_id: str = Field(..., min_length=1, description="群组ID")
-    user_id: str = Field(..., min_length=1, description="用户ID")
-    message_type: str = Field(..., pattern=r"^(text|image)$", description="消息类型")
-    raw_text: str | None = Field(None, description="原始文本")
-    raw_media_url: str | None = Field(None, description="图片URL")
-    ai_result: AIParseResult | None = Field(None, description="AI 解析结果")
+    source_event_id: UUID
+    group_id: str = Field(..., min_length=1)
+    user_id: str = Field(..., min_length=1)
+    message_type: str = Field(..., pattern=r"^(text|image)$")
+    raw_text: str | None = None
+    raw_media_url: str | None = None
+    ai_result: AIParseResult | None = None
 
 
 class TaskUpdate(BaseModel):
-    """Request body to update a task (human review edits)."""
-
-    human_result: HumanEditResult | None = Field(None, description="人工修正结果")
-    status: TaskStatusEnum | None = Field(None, description="更新状态")
+    human_result: HumanEditResult | None = None
+    status: TaskStatusEnum | None = None
 
 
 class TaskConfirm(BaseModel):
-    """Request body to confirm and place the order."""
-
-    human_result: HumanEditResult = Field(..., description="最终确认的订单商品")
-    receive_begin_time: str | None = Field(None, description="收货开始时间 (YYYY-MM-DD HH:MM:SS)")
-    receive_end_time: str | None = Field(None, description="收货截止时间 (YYYY-MM-DD HH:MM:SS)")
-
-
-# ── Response Schemas ────────────────────────────────────────────────
+    human_result: HumanEditResult
+    receive_begin_time: str | None = None
+    receive_end_time: str | None = None
+    group_index: int | None = Field(None, description="逐组下单时指定的组索引 (0-based)")
 
 
 class TaskResponse(BaseModel):
-    """Full task response (single task)."""
-
     model_config = {"from_attributes": True}
 
     id: UUID
@@ -113,15 +111,13 @@ class TaskResponse(BaseModel):
     ai_result_json: AIParseResult | None
     human_result_json: HumanEditResult | None
     status: TaskStatusEnum
-    openapi_order_id: str | None
+    openapi_order_id: str | dict | list | None
     error_message: str | None
     created_at: datetime
     updated_at: datetime
 
 
 class TaskListResponse(BaseModel):
-    """Paginated task list response."""
-
     items: list[TaskResponse]
     total: int
     page: int

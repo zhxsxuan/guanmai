@@ -104,3 +104,27 @@ async def confirm_task(
     if task is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
     return TaskResponse.model_validate(task)
+
+
+@router.post("/{task_id}/retry", response_model=TaskResponse)
+async def retry_task(
+    task_id: UUID,
+    service: TaskService = Depends(_get_service),
+) -> TaskResponse:
+    """Re-trigger AI parsing for a hanging task (e.g. after manual SKU addition)."""
+    task = await service.get_task(task_id)
+    if task is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
+    
+    # Reset status back to pending so frontend updates immediately
+    task.status = TaskStatus.PENDING
+    task.error_message = None
+    await service.db.flush()
+    await service.db.refresh(task)
+
+    # Re-run async AI parsing
+    import asyncio
+    from app.services.ai_service import parse_order_task
+    asyncio.create_task(parse_order_task(str(task_id)))
+
+    return TaskResponse.model_validate(task)

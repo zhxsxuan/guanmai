@@ -119,40 +119,59 @@ class GuanmaiClient:
 
     # ── Product / SKU endpoints ──────────────────────────────────────
 
-    async def list_categories(self, level: int = 1) -> list[dict]:
-        """Fetch category list (level 1 or 2)."""
-        result = await self._get(f"/product/category{level}/list/1.0")
-        return result.get("data", [])
-
-    async def list_skus(self, offset: int = 0, limit: int = 100) -> list[dict]:
-        """Fetch SKU list from Guanmai.
-
-        Returns list of dicts with keys like: id, name, alias,
-        std_unit_name, category_id_1, category_id_2, desc, etc.
-        """
+    async def list_salemenus(self, offset: int = 0, limit: int = 100) -> list[dict]:
+        """Fetch sale menus (报价单) list."""
         result = await self._get(
-            "/product/sku/list/1.0",
+            "/product/salemenu/list/1.0",
             params={"offset": offset, "limit": limit},
         )
         return result.get("data", [])
 
-    async def list_all_skus(self) -> list[dict]:
-        """Fetch ALL SKUs by paginating through the API."""
-        all_skus: list[dict] = []
-        offset = 0
-        batch_size = 100
+    async def create_spu(self, spu_name: str, std_unit_name: str, pinlei_id: str) -> str:
+        """Create a standard product (SPU) and return its ID."""
+        payload = {
+            "spu_name": spu_name,
+            "std_unit_name": std_unit_name,
+            "pinlei_id": pinlei_id,
+        }
+        result = await self._post("/product/spu/create/1.0", payload)
+        if result.get("code") != 0:
+            raise RuntimeError(f"Failed to create SPU: {result.get('msg')}")
+        return str(result.get("data", {}).get("spu_id"))
 
-        while True:
-            batch = await self.list_skus(offset=offset, limit=batch_size)
-            if not batch:
-                break
-            all_skus.extend(batch)
-            if len(batch) < batch_size:
-                break
-            offset += batch_size
+    async def create_sku(
+        self,
+        salemenu_id: str,
+        spu_id: str,
+        sku_name: str,
+        sale_price: float,
+        sale_unit_name: str,
+    ) -> str:
+        """Create a SKU linked to a specific salemenu and SPU."""
+        payload = {
+            "salemenu_id": salemenu_id,
+            "spu_id": spu_id,
+            "sku_name": sku_name,
+            "sale_price": sale_price,
+            "sale_unit_name": sale_unit_name,
+            "sale_ratio": 1.0,  # default ratio to SPU std_unit
+            "sale_desc": "",
+            "is_price_timing": 0,
+            "is_weigh": 1,      # Default to weighable 
+            "status": 1,        # 1 = active
+        }
+        result = await self._post("/product/sku/create/1.0", payload)
+        if result.get("code") != 0:
+            raise RuntimeError(f"Failed to create SKU: {result.get('msg')}")
+        return str(result.get("data", {}).get("sku_id"))
 
-        logger.info("Fetched %d SKUs from Guanmai", len(all_skus))
-        return all_skus
+
+    # ── Order Management ─────────────────────────────────────────────
+
+    async def list_service_times(self) -> list[dict]:
+        """Fetch available service time configurations for orders."""
+        result = await self._get("/product/station_service_time/list/1.0")
+        return result.get("data", [])
 
     # ── Customer endpoints ───────────────────────────────────────────
 
@@ -163,10 +182,18 @@ class GuanmaiClient:
 
     # ── Order endpoints ──────────────────────────────────────────────
 
+    async def get_default_time_config_id(self) -> str:
+        """Get the first available time_config_id for order creation."""
+        times = await self.list_service_times()
+        if not times:
+            raise RuntimeError("No service time configurations found in Guanmai")
+        return str(times[0]["time_config_id"])
+
     async def create_order(
         self,
         customer_id: str,
         products: list[dict],
+        time_config_id: str | None = None,
         receive_begin_time: str | None = None,
         receive_end_time: str | None = None,
     ) -> dict:
@@ -174,12 +201,19 @@ class GuanmaiClient:
 
         Args:
             customer_id: Guanmai customer/shop ID (sid)
-            products: List of {sku_id, amount, unit_price(optional)}
+            products: List of {sku_id, count, unit_price(optional)}
+            time_config_id: Service time config ID (required by API).
+                           If None, auto-fetches the first available one.
             receive_begin_time: e.g. '2026-02-20 06:00:00'
             receive_end_time: e.g. '2026-02-20 22:00:00'
         """
+        # Auto-fetch time_config_id if not provided
+        if not time_config_id:
+            time_config_id = await self.get_default_time_config_id()
+
         payload: dict = {
-            "sid": customer_id,
+            "customer_id": customer_id,
+            "time_config_id": time_config_id,
             "products": products,
         }
         if receive_begin_time:
@@ -187,6 +221,82 @@ class GuanmaiClient:
         if receive_end_time:
             payload["receive_end_time"] = receive_end_time
         result = await self._post("/order/create/1.0", payload)
+        return result
+
+    async def list_active_orders(
+        self,
+        customer_id: str,
+        start_date: str,
+        end_date: str,
+    ) -> list[dict]:
+        """Fetch active orders for a customer within a date range.
+
+        Args:
+            customer_id: Guanmai customer/shop ID (sid)
+            start_date: 'YYYY-MM-DD'
+            end_date: 'YYYY-MM-DD'
+
+        Returns:
+            List of order dicts. We filter for state=1 (未分拣) to allow appending.
+        """
+        payload = {
+            "start_date": start_date,
+            "end_date": end_date,
+            "customer_id": customer_id,
+            "status": 1,  # 1 means un-sorted/pending, so it's safe to modify
+            "offset": 0,
+            "limit": 100,
+        }
+        result = await self._post("/order/list/1.1", payload)
+        data = (result or {}).get("data") or {}
+        return data.get("orders", [])
+
+    async def get_order_detail(self, order_id: str) -> dict:
+        """Get details of a specific order, including its current SKUs.
+
+        Args:
+            order_id: e.g. 'PL12345678'
+        """
+        result = await self._get(
+            "/order/detail/1.0",
+            params={"id": order_id}
+        )
+        return (result or {}).get("data") or {}
+
+    async def add_order_sku(
+        self,
+        order_id: str,
+        products: list[dict],
+    ) -> dict:
+        """Add new distinct SKUs to an existing order.
+
+        Args:
+            order_id: The target order ID
+            products: List of {"sku_id": "...", "count": 2.5, "price": (optional)}
+        """
+        payload = {
+            "order_id": order_id,
+            "products": products,
+        }
+        result = await self._post("/order/sku/create/1.0", payload)
+        return result
+
+    async def update_order_sku(
+        self,
+        order_id: str,
+        products: list[dict],
+    ) -> dict:
+        """Update quantities of existing SKUs in an order.
+
+        Args:
+            order_id: The target order ID
+            products: List of {"sku_id": "...", "count": 10} (Count is the new TOTAL count)
+        """
+        payload = {
+            "order_id": order_id,
+            "products": products,
+        }
+        result = await self._post("/order/sku/update/1.0", payload)
         return result
 
     async def list_customer_skus(

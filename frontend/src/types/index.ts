@@ -1,19 +1,16 @@
 /**
  * Shared TypeScript type definitions for the Guanmai AI Order Assistant.
- * These mirror the backend Pydantic schemas.
  */
-
-// ── Task Status ──────────────────────────────────────────────────────
 
 export enum TaskStatus {
     PENDING = 'pending',
+    PENDING_MANUAL_SKU = 'pending_manual_sku',
+    PENDING_MANUAL_STORE = 'pending_manual_store',
     REVIEWING = 'reviewing',
     SUBMITTED = 'submitted',
     DONE = 'done',
     FAILED = 'failed',
 }
-
-// ── AI Parse Result ──────────────────────────────────────────────────
 
 export interface ParsedItem {
     raw_name: string;
@@ -26,14 +23,25 @@ export interface ParsedItem {
     note: string | null;
 }
 
+export interface ParsedStore {
+    store_name: string;
+    items: ParsedItem[];
+}
+
+export interface ParsedDateGroup {
+    receive_date: string | null;
+    store_name: string;
+    items: ParsedItem[];
+}
+
 export interface AIParseResult {
     items: ParsedItem[];
+    stores?: ParsedStore[] | null;
+    date_groups?: ParsedDateGroup[] | null;
     raw_text: string;
     receive_time: string | null;
     receive_date: string | null;
 }
-
-// ── Human Edit Result ────────────────────────────────────────────────
 
 export interface HumanEditItem {
     sku_id: string;
@@ -44,11 +52,22 @@ export interface HumanEditItem {
     note: string | null;
 }
 
-export interface HumanEditResult {
+export interface HumanEditStore {
+    store_name: string;
     items: HumanEditItem[];
 }
 
-// ── Task ─────────────────────────────────────────────────────────────
+export interface HumanDateGroup {
+    receive_date: string | null;
+    store_name: string;
+    items: HumanEditItem[];
+}
+
+export interface HumanEditResult {
+    items: HumanEditItem[];
+    stores?: HumanEditStore[] | null;
+    date_groups?: HumanDateGroup[] | null;
+}
 
 export interface OrderTask {
     id: string;
@@ -61,13 +80,11 @@ export interface OrderTask {
     ai_result_json: AIParseResult | null;
     human_result_json: HumanEditResult | null;
     status: TaskStatus;
-    openapi_order_id: string | null;
+    openapi_order_id: string | Record<string, string> | string[] | null;
     error_message: string | null;
     created_at: string;
     updated_at: string;
 }
-
-// ── API Responses ────────────────────────────────────────────────────
 
 export interface TaskListResponse {
     items: OrderTask[];
@@ -75,8 +92,6 @@ export interface TaskListResponse {
     page: number;
     page_size: number;
 }
-
-// ── API Requests ─────────────────────────────────────────────────────
 
 export interface TaskUpdateRequest {
     human_result?: HumanEditResult;
@@ -87,4 +102,20 @@ export interface TaskConfirmRequest {
     human_result: HumanEditResult;
     receive_begin_time?: string;
     receive_end_time?: string;
+    group_index?: number;
+}
+
+export interface SpuCreateRequest {
+    spu_name: string;
+    std_unit_name: string;
+    pinlei_id: string;
+}
+
+export interface SkuCreateRequest {
+    salemenu_id: string;
+    spu_id?: string;
+    sku_name: string;
+    sale_price: number;
+    sale_unit_name: string;
+    pinlei_id?: string;
 }

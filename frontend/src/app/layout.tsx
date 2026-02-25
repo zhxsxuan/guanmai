@@ -49,7 +49,7 @@ function AppShell({ children }: { children: React.ReactNode }) {
     {
       key: '/sku',
       icon: <ShoppingOutlined />,
-      label: 'SKU 管理',
+      label: '报价单明细',
     },
     ...(user.role === 'admin'
       ? [

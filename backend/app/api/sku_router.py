@@ -164,16 +164,39 @@ async def list_sku_customers(
     }
 
 
+@router.get("/salemenus")
+async def list_sku_salemenus(
+    customer_id: str = Query(..., description="客户 ID 过滤"),
+    db: AsyncSession = Depends(get_db),
+):
+    """List distinct salemenu IDs for a specific customer."""
+    query = (
+        select(SKUCache.salemenu_id, func.count(SKUCache.id))
+        .where(SKUCache.gm_customer_id == customer_id)
+        .where(SKUCache.salemenu_id.isnot(None))
+        .where(SKUCache.salemenu_id != "")
+        .group_by(SKUCache.salemenu_id)
+        .order_by(SKUCache.salemenu_id)
+    )
+    result = await db.execute(query)
+    salemenus = [
+        {"salemenu_id": row[0], "sku_count": row[1]}
+        for row in result.fetchall()
+    ]
+    return {"salemenus": salemenus}
+
+
 @router.get("/list", response_model=SKUListResponse)
 async def list_skus(
     q: str = Query("", description="搜索关键词"),
     customer_id: str = Query("", description="客户 ID 过滤"),
+    salemenu_id: str = Query("", description="特定报价单过滤"),
     active_only: bool = Query(True, description="只显示启用的"),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
 ):
-    """List SKUs from local cache, with optional search and customer filter."""
+    """List SKUs from local cache, with optional search, customer, and salemenu filter."""
     query = select(SKUCache)
     count_query = select(func.count(SKUCache.id))
 
@@ -184,6 +207,10 @@ async def list_skus(
     if customer_id:
         query = query.where(SKUCache.gm_customer_id == customer_id)
         count_query = count_query.where(SKUCache.gm_customer_id == customer_id)
+
+    if salemenu_id:
+        query = query.where(SKUCache.salemenu_id == salemenu_id)
+        count_query = count_query.where(SKUCache.salemenu_id == salemenu_id)
 
     if q:
         query = query.where(SKUCache.name.ilike(f"%{q}%"))

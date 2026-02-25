@@ -9,6 +9,7 @@ Below threshold (default 0.7) → marked for human review.
 """
 
 import logging
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import select
@@ -90,7 +91,7 @@ class SKUMatcher:
                 "sale_price": sku.sale_price,
             }
 
-        # Layer 2: Contains match
+        # Layer 2: Contains match — require >=2 char overlap
         best_contains: SKUCache | None = None
         best_contains_score = 0.0
         for sku in self._skus:
@@ -99,8 +100,11 @@ class SKUMatcher:
             ]
             for name in names:
                 if query in name or name in query:
-                    # Prefer longer overlap
-                    overlap = min(len(query), len(name)) / max(len(query), len(name))
+                    shorter = min(len(query), len(name))
+                    longer = max(len(query), len(name))
+                    if shorter < 2:
+                        continue
+                    overlap = shorter / longer
                     score = 0.75 + 0.05 * overlap  # 0.75 - 0.80
                     if score > best_contains_score:
                         best_contains = sku
@@ -114,7 +118,7 @@ class SKUMatcher:
                 "sale_price": best_contains.sale_price,
             }
 
-        # Layer 3: Edit distance
+        # Layer 3: Edit distance — stricter threshold for short strings
         best_edit: SKUCache | None = None
         best_edit_sim = 0.0
         for sku in self._skus:
@@ -127,8 +131,8 @@ class SKUMatcher:
                     best_edit = sku
                     best_edit_sim = sim
 
-        if best_edit and best_edit_sim >= 0.4:
-            # Map similarity 0.4-1.0 → confidence 0.5-0.75
+        min_sim = 0.65
+        if best_edit and best_edit_sim >= min_sim:
             confidence = 0.5 + (best_edit_sim - 0.4) * (0.25 / 0.6)
             return {
                 "gm_sku_id": best_edit.gm_sku_id,
@@ -140,18 +144,103 @@ class SKUMatcher:
         # No match
         return {"gm_sku_id": None, "sku_name": None, "confidence": 0.0, "sale_price": None}
 
+    def match_top_candidates(self, raw_name: str, n: int = 5) -> list[dict[str, Any]]:
+        """Return top N SKU candidates from all matching layers.
+
+        Uses a lower threshold for edit distance (0.4) to gather more
+        candidates for downstream LLM reranking.
+        """
+        if not raw_name or not self._skus:
+            return []
+
+        query = raw_name.strip().lower()
+        candidates: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+
+        # Layer 1: Exact match
+        if query in self._exact:
+            sku = self._exact[query]
+            candidates.append({
+                "gm_sku_id": sku.gm_sku_id,
+                "sku_name": sku.name,
+                "confidence": 0.95,
+                "sale_price": sku.sale_price,
+                "match_type": "exact",
+            })
+            seen_ids.add(sku.gm_sku_id)
+
+        # Layer 2: Contains match
+        for sku in self._skus:
+            if sku.gm_sku_id in seen_ids:
+                continue
+            names = [sku.name.strip().lower()] + [
+                a.strip().lower() for a in (sku.aliases or []) if a
+            ]
+            for name in names:
+                if query in name or name in query:
+                    shorter = min(len(query), len(name))
+                    longer = max(len(query), len(name))
+                    if shorter < 2:
+                        continue
+                    overlap = shorter / longer
+                    score = 0.75 + 0.05 * overlap
+                    candidates.append({
+                        "gm_sku_id": sku.gm_sku_id,
+                        "sku_name": sku.name,
+                        "confidence": round(score, 2),
+                        "sale_price": sku.sale_price,
+                        "match_type": "contains",
+                    })
+                    seen_ids.add(sku.gm_sku_id)
+                    break
+
+        # Layer 3: Edit distance — lower threshold to gather more options for LLM
+        edit_pool: list[tuple[float, SKUCache]] = []
+        for sku in self._skus:
+            if sku.gm_sku_id in seen_ids:
+                continue
+            names = [sku.name.strip().lower()] + [
+                a.strip().lower() for a in (sku.aliases or []) if a
+            ]
+            best_sim = 0.0
+            for name in names:
+                sim = _similarity(query, name)
+                if sim > best_sim:
+                    best_sim = sim
+            if best_sim >= 0.4:
+                edit_pool.append((best_sim, sku))
+
+        edit_pool.sort(key=lambda x: x[0], reverse=True)
+        remaining = max(0, n - len(candidates))
+        for sim, sku in edit_pool[:remaining]:
+            confidence = 0.5 + (sim - 0.4) * (0.25 / 0.6)
+            candidates.append({
+                "gm_sku_id": sku.gm_sku_id,
+                "sku_name": sku.name,
+                "confidence": round(min(confidence, 0.75), 2),
+                "sale_price": sku.sale_price,
+                "match_type": "edit_distance",
+            })
+
+        candidates.sort(key=lambda x: x["confidence"], reverse=True)
+        return candidates[:n]
+
 
 async def load_sku_catalog(
     db: AsyncSession,
     customer_id: str | None = None,
+    salemenu_ids: list[str] | None = None,
 ) -> list[SKUCache]:
     """Load active SKUs from the local cache.
 
+    If salemenu_ids is provided, returns all SKUs belonging to those salemenus.
     If customer_id is provided, only returns SKUs belonging to that customer's
     price list. Otherwise returns all active SKUs (legacy / fallback).
     """
     query = select(SKUCache).where(SKUCache.is_active.is_(True))
-    if customer_id:
+    if salemenu_ids:
+        query = query.where(SKUCache.salemenu_id.in_(salemenu_ids))
+    elif customer_id:
         query = query.where(SKUCache.gm_customer_id == customer_id)
     result = await db.execute(query)
     return list(result.scalars().all())
@@ -161,17 +250,19 @@ async def match_items(
     db: AsyncSession,
     items: list[dict],
     customer_id: str | None = None,
+    salemenu_ids: list[str] | None = None,
 ) -> list[dict]:
     """Match a list of parsed items to SKUs.
 
+    If salemenu_ids is provided, matches against the union of those salemenus.
     If customer_id is provided, only matches against that customer's SKUs.
     Modifies items in-place, filling in suggest_sku_id, suggest_sku_name,
     and confidence.
     """
-    skus = await load_sku_catalog(db, customer_id=customer_id)
+    skus = await load_sku_catalog(db, customer_id=customer_id, salemenu_ids=salemenu_ids)
     if not skus:
-        logger.warning("No SKUs in cache%s — skipping matching",
-                       f" for customer {customer_id}" if customer_id else "")
+        context = f" for salemenus {salemenu_ids}" if salemenu_ids else (f" for customer {customer_id}" if customer_id else "")
+        logger.warning("No SKUs in cache%s — skipping matching", context)
         return items
 
     matcher = SKUMatcher(skus)
@@ -188,3 +279,93 @@ async def match_items(
 
     logger.info("SKU matching: %d/%d items matched", matched_count, len(items))
     return items
+
+
+async def get_candidates_for_items(
+    db: AsyncSession,
+    items: list[dict],
+    customer_id: str | None = None,
+    salemenu_ids: list[str] | None = None,
+    n_candidates: int = 5,
+) -> list[dict]:
+    """Get top N SKU candidates for each item.
+
+    Enriches each item with a ``candidates`` list containing the top matches
+    from all three matching layers.  The caller (typically LLM reranking)
+    uses these candidates to select the best one.
+    """
+    skus = await load_sku_catalog(db, customer_id=customer_id, salemenu_ids=salemenu_ids)
+    if not skus:
+        for item in items:
+            item["candidates"] = []
+        return items
+
+    matcher = SKUMatcher(skus)
+    for item in items:
+        raw_name = item.get("raw_name", "")
+        item["candidates"] = matcher.match_top_candidates(raw_name, n=n_candidates)
+    return items
+
+
+async def upsert_manual_sku(
+    db: AsyncSession,
+    *,
+    gm_sku_id: str,
+    name: str,
+    salemenu_id: str,
+    sale_unit_name: str,
+    sale_price: float,
+    spu_id: str | None = None,
+    pinlei_id: str | None = None,
+    gm_customer_id: str = "",
+) -> SKUCache:
+    """Create or update a manually created SKU in local cache.
+
+    This keeps local matching data in sync right after a manual Guanmai SKU creation,
+    so retry parsing can immediately hit the new SKU.
+    """
+    result = await db.execute(
+        select(SKUCache).where(
+            SKUCache.gm_sku_id == gm_sku_id,
+            SKUCache.gm_customer_id == gm_customer_id,
+        )
+    )
+    sku = result.scalar_one_or_none()
+    now = datetime.now(timezone.utc)
+
+    if sku is None:
+        sku = SKUCache(
+            gm_sku_id=gm_sku_id,
+            gm_customer_id=gm_customer_id,
+            name=name,
+            aliases=[],
+            spu_id=spu_id,
+            pinlei_id=pinlei_id,
+            std_unit=sale_unit_name,
+            sale_unit=sale_unit_name,
+            sale_ratio=1.0,
+            sale_price=sale_price,
+            std_sale_price=sale_price,
+            salemenu_id=salemenu_id,
+            state=1,
+            is_active=True,
+            synced_at=now,
+        )
+        db.add(sku)
+    else:
+        sku.name = name
+        sku.spu_id = spu_id
+        sku.pinlei_id = pinlei_id
+        sku.std_unit = sale_unit_name
+        sku.sale_unit = sale_unit_name
+        sku.sale_ratio = 1.0
+        sku.sale_price = sale_price
+        sku.std_sale_price = sale_price
+        sku.salemenu_id = salemenu_id
+        sku.state = 1
+        sku.is_active = True
+        sku.synced_at = now
+
+    await db.flush()
+    await db.refresh(sku)
+    return sku

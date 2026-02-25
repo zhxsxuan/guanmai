@@ -13,6 +13,7 @@ import {
     Tabs,
     Modal,
     Badge,
+    Empty,
 } from 'antd';
 import {
     SearchOutlined,
@@ -53,6 +54,11 @@ interface CustomerInfo {
     sku_count: number;
 }
 
+interface SalemenuInfo {
+    salemenu_id: string;
+    sku_count: number;
+}
+
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     const token = typeof window !== 'undefined' ? localStorage.getItem('guanmai_token') : null;
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -76,7 +82,12 @@ export default function SKUPage() {
     const [unassignedCount, setUnassignedCount] = useState(0);
     const [activeCustomer, setActiveCustomer] = useState<string>('__all__');
 
-    // SKU table
+    const [salemenus, setSalemenus] = useState<SalemenuInfo[]>([]);
+    const [salemenusLoading, setSalemenusLoading] = useState(false);
+
+    // SKU Modal
+    const [skuModalOpen, setSkuModalOpen] = useState(false);
+    const [activeSalemenu, setActiveSalemenu] = useState<string>('');
     const [skus, setSkus] = useState<SKU[]>([]);
     const [total, setTotal] = useState(0);
     const [loading, setLoading] = useState(false);
@@ -105,12 +116,32 @@ export default function SKUPage() {
         }
     }, []);
 
+    const loadSalemenus = useCallback(async () => {
+        if (!activeCustomer || activeCustomer === '__all__' || activeCustomer === '__unassigned__') {
+            setSalemenus([]);
+            return;
+        }
+        setSalemenusLoading(true);
+        try {
+            const data = await apiFetch<{ salemenus: SalemenuInfo[] }>(`/sku/salemenus?customer_id=${encodeURIComponent(activeCustomer)}`);
+            setSalemenus(data.salemenus);
+        } catch {
+            void message.error('加载报价单列表失败');
+        } finally {
+            setSalemenusLoading(false);
+        }
+    }, [activeCustomer, message]);
+
     const loadSkus = useCallback(async () => {
+        if (!skuModalOpen) return;
         setLoading(true);
         try {
             let url = `/sku/list?q=${encodeURIComponent(query)}&page=${page}&page_size=${pageSize}`;
             if (activeCustomer && activeCustomer !== '__all__' && activeCustomer !== '__unassigned__') {
                 url += `&customer_id=${encodeURIComponent(activeCustomer)}`;
+            }
+            if (activeSalemenu) {
+                url += `&salemenu_id=${encodeURIComponent(activeSalemenu)}`;
             }
             const data = await apiFetch<{ items: SKU[]; total: number }>(url);
             setSkus(data.items);
@@ -120,11 +151,15 @@ export default function SKUPage() {
         } finally {
             setLoading(false);
         }
-    }, [query, page, activeCustomer, message]);
+    }, [query, page, activeCustomer, activeSalemenu, skuModalOpen, message]);
 
     useEffect(() => {
         void loadCustomers();
     }, [loadCustomers]);
+
+    useEffect(() => {
+        void loadSalemenus();
+    }, [loadSalemenus]);
 
     useEffect(() => {
         void loadSkus();
@@ -249,6 +284,38 @@ export default function SKUPage() {
         },
     ];
 
+    const salemenuColumns: ColumnsType<SalemenuInfo> = [
+        {
+            title: '报价单 ID',
+            dataIndex: 'salemenu_id',
+            key: 'salemenu_id',
+            render: (id: string) => <Text strong code>{id}</Text>,
+        },
+        {
+            title: 'SKU 数量',
+            dataIndex: 'sku_count',
+            key: 'sku_count',
+            render: (count: number) => <Badge count={count} showZero color="#1677ff" />,
+        },
+        {
+            title: '操作',
+            key: 'action',
+            render: (_, record) => (
+                <Button
+                    type="link"
+                    onClick={() => {
+                        setActiveSalemenu(record.salemenu_id);
+                        setPage(1);
+                        setQuery('');
+                        setSkuModalOpen(true);
+                    }}
+                >
+                    查看商品明细
+                </Button>
+            ),
+        },
+    ];
+
     // Build tab items
     const tabItems = [
         {
@@ -286,7 +353,7 @@ export default function SKUPage() {
     return (
         <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-                <Title level={3} style={{ margin: 0 }}>SKU 商品管理</Title>
+                <Title level={3} style={{ margin: 0 }}>报价单 (Salemenu) 管理</Title>
                 <Space>
                     <Button
                         icon={<PlusCircleOutlined />}
@@ -322,35 +389,23 @@ export default function SKUPage() {
             )}
 
             <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-                {/* Search + Match Test */}
-                <Card size="small">
-                    <Space style={{ width: '100%', justifyContent: 'space-between' }} wrap>
-                        <Space>
-                            <Search
-                                placeholder="搜索商品名..."
-                                allowClear
-                                onSearch={handleSearch}
-                                style={{ width: 300 }}
-                                prefix={<SearchOutlined />}
-                            />
-                            <Text type="secondary">共 {total} 个商品</Text>
-                        </Space>
-                        <Space>
-                            <Input
-                                placeholder="输入测试名称（逗号分隔）"
-                                value={testInput}
-                                onChange={(e) => setTestInput(e.target.value)}
-                                onPressEnter={() => void handleTestMatch()}
-                                style={{ width: 250 }}
-                            />
-                            <Button
-                                icon={<ExperimentOutlined />}
-                                onClick={() => void handleTestMatch()}
-                                loading={testing}
-                            >
-                                测试匹配
-                            </Button>
-                        </Space>
+                {/* Match Test Box - kept at top for utility */}
+                <Card size="small" title="AI 取词匹配测试">
+                    <Space style={{ width: '100%' }} wrap>
+                        <Input
+                            placeholder="输入测试名称（通过逗号分隔多个，如：大白菜, 猪肉）"
+                            value={testInput}
+                            onChange={(e) => setTestInput(e.target.value)}
+                            onPressEnter={() => void handleTestMatch()}
+                            style={{ width: 400 }}
+                        />
+                        <Button
+                            icon={<ExperimentOutlined />}
+                            onClick={() => void handleTestMatch()}
+                            loading={testing}
+                        >
+                            测试当前客户匹配
+                        </Button>
                     </Space>
 
                     {testResults.length > 0 && (
@@ -371,7 +426,43 @@ export default function SKUPage() {
                     )}
                 </Card>
 
-                {/* SKU Table */}
+                {/* Salemenu Table */}
+                {activeCustomer === '__all__' ? (
+                    <Card>
+                        <Empty description="请选择一个具体客户查看其报价单" />
+                    </Card>
+                ) : (
+                    <Card size="small" title={`客户 ${activeCustomer} 的报价单`}>
+                        <Table
+                            columns={salemenuColumns}
+                            dataSource={salemenus}
+                            rowKey="salemenu_id"
+                            loading={salemenusLoading}
+                            pagination={false}
+                        />
+                    </Card>
+                )}
+            </Space>
+
+            {/* SKU List Modal */}
+            <Modal
+                title={`报价单 [${activeSalemenu}] 的商品明细`}
+                open={skuModalOpen}
+                onCancel={() => setSkuModalOpen(false)}
+                footer={null}
+                width={900}
+                destroyOnClose
+            >
+                <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between' }}>
+                    <Search
+                        placeholder="搜索商品名..."
+                        allowClear
+                        onSearch={handleSearch}
+                        style={{ width: 300 }}
+                        prefix={<SearchOutlined />}
+                    />
+                    <Text type="secondary">共 {total} 个商品</Text>
+                </div>
                 <Table
                     columns={columns}
                     dataSource={skus}
@@ -388,7 +479,7 @@ export default function SKUPage() {
                         onChange: (p) => setPage(p),
                     }}
                 />
-            </Space>
+            </Modal>
 
             {/* Add Customer + Sync Modal */}
             <Modal

@@ -17,14 +17,16 @@ class TaskStatus(str, enum.Enum):
     """Order task status enum."""
 
     PENDING = "pending"
+    PENDING_MANUAL_SKU = "pending_manual_sku"
+    PENDING_MANUAL_STORE = "pending_manual_store"
     REVIEWING = "reviewing"
-    SUBMITTED = "submitted"   # 已推送到观麦
+    SUBMITTED = "submitted"
     DONE = "done"
     FAILED = "failed"
 
 
 class OrderTask(Base):
-    """Core order task table (MVP: items stored as JSONB, no separate order_items)."""
+    """Core order task table."""
 
     __tablename__ = "order_tasks"
 
@@ -38,7 +40,7 @@ class OrderTask(Base):
         UUID(as_uuid=True),
         unique=True,
         nullable=False,
-        comment="幂等控制: 来源事件ID",
+        comment="来源事件ID",
     )
     merchant_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
@@ -46,40 +48,18 @@ class OrderTask(Base):
         nullable=False,
         comment="所属商户",
     )
-    group_id: Mapped[str] = mapped_column(
-        String(255),
-        nullable=False,
-        comment="群组ID",
-    )
-    user_id: Mapped[str] = mapped_column(
-        String(255),
-        nullable=False,
-        comment="用户ID",
-    )
+    group_id: Mapped[str] = mapped_column(String(255), nullable=False, comment="群组ID")
+    user_id: Mapped[str] = mapped_column(String(255), nullable=False, comment="用户ID")
     message_type: Mapped[str] = mapped_column(
-        String(10),
-        nullable=False,
-        comment="消息类型: text | image",
+        String(10), nullable=False, comment="消息类型: text|image"
     )
-    raw_text: Mapped[str | None] = mapped_column(
-        Text,
-        nullable=True,
-        comment="原始文本/OCR结果",
-    )
-    raw_media_url: Mapped[str | None] = mapped_column(
-        Text,
-        nullable=True,
-        comment="原始图片URL",
-    )
+    raw_text: Mapped[str | None] = mapped_column(Text, nullable=True, comment="原始文本")
+    raw_media_url: Mapped[str | None] = mapped_column(Text, nullable=True, comment="原始图片URL")
     ai_result_json: Mapped[dict | None] = mapped_column(  # type: ignore[type-arg]
-        JSONB,
-        nullable=True,
-        comment="AI 解析结果 (ParsedItem[])",
+        JSONB, nullable=True, comment="AI解析结果"
     )
     human_result_json: Mapped[dict | None] = mapped_column(  # type: ignore[type-arg]
-        JSONB,
-        nullable=True,
-        comment="人工修正结果",
+        JSONB, nullable=True, comment="人工修正结果"
     )
     status: Mapped[TaskStatus] = mapped_column(
         Enum(TaskStatus, name="task_status", native_enum=False),
@@ -88,20 +68,14 @@ class OrderTask(Base):
         server_default=text("'pending'"),
         comment="任务状态",
     )
-    openapi_order_id: Mapped[str | None] = mapped_column(
-        String(100),
+    openapi_order_id: Mapped[dict | None] = mapped_column(  # type: ignore[type-arg]
+        JSONB,
         nullable=True,
-        comment="观麦订单号",
+        comment="观麦订单号(单门店字符串或多门店映射)",
     )
-    error_message: Mapped[str | None] = mapped_column(
-        Text,
-        nullable=True,
-        comment="错误信息",
-    )
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True, comment="错误信息")
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        nullable=False,
-        server_default=text("NOW()"),
+        DateTime(timezone=True), nullable=False, server_default=text("NOW()")
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

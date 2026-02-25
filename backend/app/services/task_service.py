@@ -1,33 +1,27 @@
 """Task service: business logic for order task CRUD and confirmation."""
+
+import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.order_task import OrderTask, TaskStatus
-from app.schemas.task import (
-    AIParseResult,
-    HumanEditResult,
-    TaskConfirm,
-    TaskCreate,
-    TaskUpdate,
-)
+from app.schemas.task import AIParseResult, TaskConfirm, TaskCreate, TaskUpdate
+
+logger = logging.getLogger(__name__)
 
 
 class TaskService:
-    """Service class for order task operations.
-
-    All queries are scoped to a specific merchant_id for data isolation.
-    """
+    """Service class for order task operations scoped by merchant_id."""
 
     def __init__(self, db: AsyncSession, merchant_id: UUID) -> None:
         self.db = db
         self.merchant_id = merchant_id
 
     async def get_stats(self) -> dict[str, int]:
-        """Get task count grouped by status for the current merchant."""
         result = await self.db.execute(
             select(OrderTask.status, func.count(OrderTask.id))
             .where(OrderTask.merchant_id == self.merchant_id)
@@ -49,21 +43,16 @@ class TaskService:
         page: int = 1,
         page_size: int = 20,
     ) -> tuple[list[OrderTask], int]:
-        """List tasks with optional status filter and pagination."""
         query = select(OrderTask).where(OrderTask.merchant_id == self.merchant_id)
-        count_query = select(func.count(OrderTask.id)).where(
-            OrderTask.merchant_id == self.merchant_id
-        )
+        count_query = select(func.count(OrderTask.id)).where(OrderTask.merchant_id == self.merchant_id)
 
         if status is not None:
             query = query.where(OrderTask.status == status)
             count_query = count_query.where(OrderTask.status == status)
 
-        # Total count
         total_result = await self.db.execute(count_query)
         total = total_result.scalar_one()
 
-        # Paginated results
         query = query.order_by(OrderTask.created_at.desc())
         query = query.offset((page - 1) * page_size).limit(page_size)
         result = await self.db.execute(query)
@@ -72,7 +61,6 @@ class TaskService:
         return tasks, total
 
     async def get_task(self, task_id: UUID) -> OrderTask | None:
-        """Get a single task by ID (scoped to merchant)."""
         result = await self.db.execute(
             select(OrderTask).where(
                 OrderTask.id == task_id,
@@ -82,7 +70,6 @@ class TaskService:
         return result.scalar_one_or_none()
 
     async def create_task(self, data: TaskCreate) -> OrderTask:
-        """Create a new order task."""
         task = OrderTask(
             source_event_id=data.source_event_id,
             merchant_id=self.merchant_id,
@@ -91,9 +78,7 @@ class TaskService:
             message_type=data.message_type,
             raw_text=data.raw_text,
             raw_media_url=data.raw_media_url,
-            ai_result_json=(
-                data.ai_result.model_dump() if data.ai_result else None
-            ),
+            ai_result_json=(data.ai_result.model_dump() if data.ai_result else None),
             status=TaskStatus.PENDING,
         )
         self.db.add(task)
@@ -102,7 +87,6 @@ class TaskService:
         return task
 
     async def update_task(self, task_id: UUID, data: TaskUpdate) -> OrderTask | None:
-        """Update task fields (human review edits)."""
         task = await self.get_task(task_id)
         if task is None:
             return None
@@ -116,69 +100,113 @@ class TaskService:
         await self.db.refresh(task)
         return task
 
-    async def confirm_task(self, task_id: UUID, data: TaskConfirm) -> OrderTask | None:
-        """Confirm and finalize task — save human result, call Guanmai API.
+    async def _submit_for_customer(
+        self,
+        *,
+        customer_id: str,
+        products: list[dict],
+        target_date: str,
+        receive_begin: str,
+        receive_end: str,
+    ) -> tuple[str | None, bool]:
+        """Create/append one Guanmai order for one customer."""
+        from app.services.guanmai_client import get_guanmai_client
 
-        Flow:
-            1. Save human-edited result
-            2. Look up customer_id from GroupBinding
-            3. Assemble products list
-            4. Compute receive times (from request, AI result, or defaults)
-            5. Call Guanmai order/create API
-            6. Record openapi_order_id + mark SUBMITTED
-        """
+        client = get_guanmai_client()
+        active_orders = await client.list_active_orders(
+            customer_id=customer_id,
+            start_date=target_date,
+            end_date=target_date,
+        )
+
+        actual_order_id: str | None = None
+        is_append = False
+
+        if active_orders:
+            target_order = next(
+                (o for o in active_orders if isinstance(o, dict) and o.get("id")),
+                None,
+            )
+            if target_order is None:
+                active_orders = []
+            else:
+                target_order_id = str(target_order.get("id"))
+                actual_order_id = target_order_id
+                is_append = True
+
+                order_detail_resp = await client.get_order_detail(target_order_id)
+                existing_skus = (order_detail_resp or {}).get("details", [])
+
+                existing_sku_map: dict[str, float] = {}
+                for detail in existing_skus:
+                    if not isinstance(detail, dict):
+                        continue
+                    sku_id = str(detail.get("sku_id", ""))
+                    qty = detail.get("quantity", detail.get("plan_weight", 0))
+                    try:
+                        existing_sku_map[sku_id] = float(qty)
+                    except (ValueError, TypeError):
+                        existing_sku_map[sku_id] = 0.0
+
+                update_list: list[dict] = []
+                create_list: list[dict] = []
+                for p in products:
+                    sku_id = str(p["sku_id"])
+                    add_amount = float(p["count"])
+                    if sku_id in existing_sku_map:
+                        update_list.append({"sku_id": sku_id, "count": existing_sku_map[sku_id] + add_amount})
+                    else:
+                        create_list.append({"sku_id": sku_id, "count": add_amount})
+
+                if update_list:
+                    await client.update_order_sku(target_order_id, update_list)
+                if create_list:
+                    await client.add_order_sku(target_order_id, create_list)
+
+        if not active_orders:
+            result = await client.create_order(
+                customer_id=customer_id,
+                products=products,
+                receive_begin_time=receive_begin,
+                receive_end_time=receive_end,
+            )
+            if not isinstance(result, dict):
+                raise RuntimeError(f"create_order unexpected response: {result!r}")
+            if result.get("code") not in (0, "0", None):
+                raise RuntimeError(
+                    f"Guanmai create_order failed: code={result.get('code')} msg={result.get('msg')}"
+                )
+            order_data = result.get("data") or {}
+            actual_order_id = str(order_data.get("id") or order_data.get("order_id") or "") or None
+
+        return actual_order_id, is_append
+
+    async def confirm_task(self, task_id: UUID, data: TaskConfirm) -> OrderTask | None:
         task = await self.get_task(task_id)
         if task is None:
             return None
 
-        # 1. Save human-edited result
         task.human_result_json = data.human_result.model_dump()  # type: ignore[assignment]
 
-        # 2. Look up customer_id from GroupBinding
         from app.models.merchant import GroupBinding
+        from app.api.webhook import notify_wechat_group
+        from app.services.guanmai_client import get_guanmai_client
 
         binding_result = await self.db.execute(
             select(GroupBinding).where(GroupBinding.wx_group_id == task.group_id)
         )
         binding = binding_result.scalar_one_or_none()
-        customer_id = binding.gm_customer_id if binding else None
 
-        if not customer_id:
-            task.status = TaskStatus.FAILED
-            task.error_message = "该群未绑定观麦客户 ID，请在设置页面配置"
-            await self.db.flush()
-            await self.db.refresh(task)
-            return task
+        # Fallback date / time
+        ai_date = None
+        if task.ai_result_json and isinstance(task.ai_result_json, dict):
+            ai_date = task.ai_result_json.get("receive_date")
+        fallback_date = ai_date or (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
 
-        # 3. Assemble products
-        products = [
-            {"sku_id": item.sku_id, "amount": str(item.quantity)}
-            for item in data.human_result.items
-        ]
-
-        # 4. Compute receive times
         receive_begin = data.receive_begin_time
         receive_end = data.receive_end_time
 
-        if not receive_begin or not receive_end:
-            # Try AI-extracted date, fallback to next day
-            ai_date = None
-            if task.ai_result_json and isinstance(task.ai_result_json, dict):
-                ai_date = task.ai_result_json.get("receive_date")
-
-            if ai_date:
-                target_date = ai_date
-            else:
-                from datetime import timedelta
-                target_date = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
-
-            receive_begin = receive_begin or f"{target_date} 06:00:00"
-            receive_end = receive_end or f"{target_date} 22:00:00"
-
-        # 5. Call Guanmai API
         try:
-            from app.services.guanmai_client import get_guanmai_client
-
             client = get_guanmai_client()
             if not client.is_configured:
                 task.status = TaskStatus.FAILED
@@ -187,34 +215,272 @@ class TaskService:
                 await self.db.refresh(task)
                 return task
 
-            result = await client.create_order(
-                customer_id=customer_id,
-                products=products,
-                receive_begin_time=receive_begin,
-                receive_end_time=receive_end,
-            )
+            date_groups = data.human_result.date_groups or []
 
-            # 6. Record order ID + mark SUBMITTED
-            order_data = result.get("data", {})
-            order_id = order_data.get("id") or order_data.get("order_id")
-            task.openapi_order_id = str(order_id) if order_id else None
-            task.status = TaskStatus.SUBMITTED
+            # ───── New date_groups path (multi-date / multi-store) ──────
+            if date_groups:
+                mapping = (binding.store_mappings if binding else None) or {}
+                normalized_map = {
+                    str(k).strip().lower(): str(v).strip()
+                    for k, v in mapping.items() if str(v).strip()
+                }
+                default_customer = binding.gm_customer_id if binding else None
 
-            # 7. Notify WeChat group via operator (fire-and-forget)
-            import asyncio
-            from app.api.webhook import notify_wechat_group
+                # Determine which groups to process
+                if data.group_index is not None:
+                    if data.group_index < 0 or data.group_index >= len(date_groups):
+                        task.error_message = f"无效的组索引: {data.group_index}"
+                        await self.db.flush()
+                        await self.db.refresh(task)
+                        return task
+                    groups_to_submit = [(data.group_index, date_groups[data.group_index])]
+                else:
+                    groups_to_submit = list(enumerate(date_groups))
 
-            item_count = len(data.human_result.items)
-            reply_text = f"订单已提交！共 {item_count} 个商品"
-            if task.openapi_order_id:
-                reply_text += f" (单号: {task.openapi_order_id})"
-            asyncio.create_task(
-                notify_wechat_group(
-                    session=task.group_id,
-                    content=reply_text,
-                    at=[task.user_id] if task.user_id and task.user_id != "unknown" else None,
+                # Preserve existing order_map
+                order_map: dict[str, str] = {}
+                if isinstance(task.openapi_order_id, dict):
+                    order_map = dict(task.openapi_order_id)
+
+                missing_stores: list[str] = []
+                missing_skus_info: list[str] = []
+                append_count = 0
+
+                for idx, group in groups_to_submit:
+                    group_date = group.receive_date or fallback_date
+                    store_name = group.store_name.strip() if group.store_name else "默认"
+                    group_key = f"{group_date}/{store_name}"
+
+                    # Skip already-submitted groups
+                    if group_key in order_map:
+                        continue
+
+                    # Resolve customer_id
+                    if store_name == "默认" or not store_name:
+                        customer_id = default_customer
+                    else:
+                        customer_id = normalized_map.get(store_name.lower(), "")
+
+                    if not customer_id:
+                        missing_stores.append(store_name)
+                        continue
+
+                    # Build products
+                    products: list[dict] = []
+                    group_missing_skus: list[str] = []
+                    for item in group.items:
+                        if not item.sku_id:
+                            group_missing_skus.append(item.sku_name or "未命名商品")
+                        else:
+                            products.append({"sku_id": item.sku_id, "count": item.quantity})
+
+                    if group_missing_skus:
+                        missing_skus_info.append(
+                            f"[{group_key}] {', '.join(group_missing_skus)}"
+                        )
+                        continue
+
+                    if not products:
+                        continue
+
+                    group_begin = receive_begin or f"{group_date} 06:00:00"
+                    group_end = receive_end or f"{group_date} 22:00:00"
+
+                    order_id, is_append = await self._submit_for_customer(
+                        customer_id=customer_id,
+                        products=products,
+                        target_date=group_date,
+                        receive_begin=group_begin,
+                        receive_end=group_end,
+                    )
+                    if is_append:
+                        append_count += 1
+                    if order_id:
+                        order_map[group_key] = order_id
+
+                # Handle errors
+                if missing_skus_info:
+                    task.status = TaskStatus.PENDING_MANUAL_SKU
+                    task.error_message = f"缺少商品映射: {'; '.join(missing_skus_info)}"
+                    task.openapi_order_id = order_map or task.openapi_order_id
+                    await self.db.flush()
+                    await self.db.refresh(task)
+                    return task
+
+                if missing_stores:
+                    task.status = TaskStatus.PENDING_MANUAL_STORE
+                    task.error_message = (
+                        f"以下门店未配置映射: {', '.join(missing_stores)}"
+                    )
+                    task.openapi_order_id = order_map or task.openapi_order_id
+                    await self.db.flush()
+                    await self.db.refresh(task)
+                    return task
+
+                task.openapi_order_id = order_map
+
+                # Check if all groups submitted
+                all_submitted = len(order_map) >= len(date_groups)
+                if all_submitted:
+                    task.status = TaskStatus.SUBMITTED
+                    task.error_message = None
+                else:
+                    submitted_count = len(order_map)
+                    task.status = TaskStatus.REVIEWING
+                    task.error_message = f"已提交 {submitted_count}/{len(date_groups)} 组"
+
+                # Notify
+                submitted_in_this_call = [
+                    (gk, order_map[gk])
+                    for idx, g in groups_to_submit
+                    for gk in [f"{g.receive_date or fallback_date}/{(g.store_name or '默认').strip()}"]
+                    if gk in order_map
+                ]
+                if submitted_in_this_call:
+                    lines = [f"订单已提交 {len(submitted_in_this_call)} 组:"]
+                    for gk, oid in submitted_in_this_call:
+                        lines.append(f"  {gk}: {oid}")
+                    if append_count:
+                        lines.append(f"其中 {append_count} 组为追单")
+                    asyncio.create_task(
+                        notify_wechat_group(
+                            session=task.group_id,
+                            content="\n".join(lines),
+                            at=[task.user_id] if task.user_id and task.user_id != "unknown" else None,
+                        )
+                    )
+
+            # ───── Legacy multi-store path (stores without date_groups) ──────
+            elif data.human_result.stores:
+                stores = data.human_result.stores
+                mapping = (binding.store_mappings if binding else None) or {}
+                normalized_map = {
+                    str(k).strip().lower(): str(v).strip() for k, v in mapping.items() if str(v).strip()
+                }
+
+                missing_stores_legacy: list[str] = []
+                store_payloads: list[tuple[str, str, list[dict]]] = []
+                for store in stores:
+                    store_name = store.store_name.strip()
+                    customer_id = normalized_map.get(store_name.lower(), "")
+                    if not customer_id:
+                        missing_stores_legacy.append(store_name)
+                        continue
+
+                    products_list: list[dict] = []
+                    missing_skus_legacy: list[str] = []
+                    for item in store.items:
+                        if not item.sku_id:
+                            missing_skus_legacy.append(item.sku_name or "未命名商品")
+                        else:
+                            products_list.append({"sku_id": item.sku_id, "count": item.quantity})
+
+                    if missing_skus_legacy:
+                        task.status = TaskStatus.PENDING_MANUAL_SKU
+                        task.error_message = (
+                            f"门店【{store_name}】缺少商品映射: {', '.join(missing_skus_legacy)}"
+                        )
+                        await self.db.flush()
+                        await self.db.refresh(task)
+                        return task
+
+                    if products_list:
+                        store_payloads.append((store_name, customer_id, products_list))
+
+                if missing_stores_legacy:
+                    task.status = TaskStatus.PENDING_MANUAL_STORE
+                    task.error_message = (
+                        f"以下门店未配置映射: {', '.join(missing_stores_legacy)}"
+                    )
+                    await self.db.flush()
+                    await self.db.refresh(task)
+                    return task
+
+                target_date = fallback_date
+                order_map_legacy: dict[str, str] = {}
+                append_count_legacy = 0
+                for store_name, customer_id, prods in store_payloads:
+                    order_id, is_append = await self._submit_for_customer(
+                        customer_id=customer_id,
+                        products=prods,
+                        target_date=target_date,
+                        receive_begin=receive_begin or f"{target_date} 06:00:00",
+                        receive_end=receive_end or f"{target_date} 22:00:00",
+                    )
+                    if is_append:
+                        append_count_legacy += 1
+                    if order_id:
+                        order_map_legacy[store_name] = order_id
+
+                task.openapi_order_id = order_map_legacy
+                task.status = TaskStatus.SUBMITTED
+                task.error_message = None
+
+                lines = [f"矩阵订单已提交：共 {len(order_map_legacy)} 个门店。"]
+                for s, oid in order_map_legacy.items():
+                    lines.append(f"{s}: {oid}")
+                if append_count_legacy:
+                    lines.append(f"其中 {append_count_legacy} 个门店为追单")
+                asyncio.create_task(
+                    notify_wechat_group(
+                        session=task.group_id,
+                        content="\n".join(lines),
+                        at=[task.user_id] if task.user_id and task.user_id != "unknown" else None,
+                    )
                 )
-            )
+
+            # ───── Single-store legacy path ──────
+            else:
+                customer_id = binding.gm_customer_id if binding else None
+                if not customer_id:
+                    task.status = TaskStatus.FAILED
+                    task.error_message = "该群未绑定观麦客户ID，请先在设置页配置"
+                    await self.db.flush()
+                    await self.db.refresh(task)
+                    return task
+
+                products_single: list[dict] = []
+                missing_skus_single: list[str] = []
+                for item in data.human_result.items:
+                    if not item.sku_id:
+                        missing_skus_single.append(item.sku_name or "未命名商品")
+                    else:
+                        products_single.append({"sku_id": item.sku_id, "count": item.quantity})
+
+                if missing_skus_single:
+                    task.status = TaskStatus.PENDING_MANUAL_SKU
+                    task.error_message = f"缺少商品映射: {', '.join(missing_skus_single)}"
+                    await self.db.flush()
+                    await self.db.refresh(task)
+                    return task
+
+                target_date = fallback_date
+                actual_order_id, is_append = await self._submit_for_customer(
+                    customer_id=customer_id,
+                    products=products_single,
+                    target_date=target_date,
+                    receive_begin=receive_begin or f"{target_date} 06:00:00",
+                    receive_end=receive_end or f"{target_date} 22:00:00",
+                )
+
+                task.openapi_order_id = {"default": actual_order_id} if actual_order_id else {}
+                task.status = TaskStatus.SUBMITTED
+                task.error_message = None
+
+                item_count = len(data.human_result.items)
+                if is_append:
+                    reply_text = f"追单成功，已追加 {item_count} 个商品"
+                else:
+                    reply_text = f"订单已新建，共 {item_count} 个商品"
+                if actual_order_id:
+                    reply_text += f" (单号: {actual_order_id})"
+                asyncio.create_task(
+                    notify_wechat_group(
+                        session=task.group_id,
+                        content=reply_text,
+                        at=[task.user_id] if task.user_id and task.user_id != "unknown" else None,
+                    )
+                )
 
         except Exception as e:
             logger.exception("Guanmai order creation failed for task %s", task_id)

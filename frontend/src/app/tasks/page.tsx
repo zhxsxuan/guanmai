@@ -2,16 +2,8 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import {
-    Table,
-    Tag,
-    Typography,
-    Select,
-    Space,
-    Button,
-    App,
-} from 'antd';
-import { ReloadOutlined, EyeOutlined } from '@ant-design/icons';
+import { App, Button, Select, Space, Table, Tag, Typography } from 'antd';
+import { EyeOutlined, ReloadOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 
@@ -23,10 +15,20 @@ const { Title } = Typography;
 
 const STATUS_TAG_CONFIG: Record<TaskStatus, { color: string; label: string }> = {
     [TaskStatus.PENDING]: { color: 'gold', label: '待审核' },
+    [TaskStatus.PENDING_MANUAL_SKU]: { color: 'purple', label: '待补商品' },
+    [TaskStatus.PENDING_MANUAL_STORE]: { color: 'magenta', label: '待补门店映射' },
     [TaskStatus.REVIEWING]: { color: 'blue', label: '审核中' },
+    [TaskStatus.SUBMITTED]: { color: 'cyan', label: '已提交' },
     [TaskStatus.DONE]: { color: 'green', label: '已完成' },
     [TaskStatus.FAILED]: { color: 'red', label: '失败' },
 };
+
+function formatOpenapiOrderId(v: OrderTask['openapi_order_id']): string {
+    if (!v) return '-';
+    if (typeof v === 'string') return v;
+    if (Array.isArray(v)) return v.join(', ');
+    return Object.entries(v).map(([k, val]) => `${k}:${val}`).join(' | ');
+}
 
 export default function TaskListPage() {
     const router = useRouter();
@@ -48,12 +50,11 @@ export default function TaskListPage() {
             });
             setData(result);
         } catch (err) {
-            const errorMsg = err instanceof Error ? err.message : '加载失败';
-            void message.error(errorMsg);
+            void message.error(err instanceof Error ? err.message : '加载任务失败');
         } finally {
             setLoading(false);
         }
-    }, [statusFilter, page, message]);
+    }, [message, page, statusFilter]);
 
     useEffect(() => {
         void loadTasks();
@@ -64,48 +65,33 @@ export default function TaskListPage() {
             title: '状态',
             dataIndex: 'status',
             key: 'status',
-            width: 100,
+            width: 130,
             render: (status: TaskStatus) => {
                 const config = STATUS_TAG_CONFIG[status];
-                return <Tag color={config.color}>{config.label}</Tag>;
+                return <Tag color={config?.color}>{config?.label ?? status}</Tag>;
             },
         },
         {
-            title: '消息类型',
+            title: '类型',
             dataIndex: 'message_type',
             key: 'message_type',
             width: 100,
-            render: (type: string) => (
-                <Tag>{type === 'image' ? '图片' : '文本'}</Tag>
-            ),
+            render: (type: string) => <Tag>{type === 'image' ? '图片' : '文本'}</Tag>,
         },
+        { title: '群ID', dataIndex: 'group_id', key: 'group_id', width: 180, ellipsis: true },
+        { title: '原文', dataIndex: 'raw_text', key: 'raw_text', ellipsis: true },
         {
-            title: '群组 ID',
-            dataIndex: 'group_id',
-            key: 'group_id',
-            width: 150,
-            ellipsis: true,
-        },
-        {
-            title: '原始文本',
-            dataIndex: 'raw_text',
-            key: 'raw_text',
-            ellipsis: true,
-            render: (text: string | null) => text ?? '-',
-        },
-        {
-            title: 'AI 识别商品数',
+            title: '识别商品数',
             key: 'ai_items_count',
-            width: 140,
-            render: (_: unknown, record: OrderTask) =>
-                record.ai_result_json?.items?.length ?? '-',
+            width: 120,
+            render: (_: unknown, record: OrderTask) => record.ai_result_json?.items?.length ?? '-',
         },
         {
-            title: '观麦订单号',
+            title: '观麦单号',
             dataIndex: 'openapi_order_id',
             key: 'openapi_order_id',
-            width: 140,
-            render: (v: string | null) => v ?? '-',
+            width: 260,
+            render: (v: OrderTask['openapi_order_id']) => formatOpenapiOrderId(v),
         },
         {
             title: '创建时间',
@@ -120,11 +106,7 @@ export default function TaskListPage() {
             width: 100,
             fixed: 'right',
             render: (_: unknown, record: OrderTask) => (
-                <Button
-                    type="link"
-                    icon={<EyeOutlined />}
-                    onClick={() => router.push(`/tasks/${record.id}`)}
-                >
+                <Button type='link' icon={<EyeOutlined />} onClick={() => router.push(`/tasks/${record.id}`)}>
                     查看
                 </Button>
             ),
@@ -137,25 +119,17 @@ export default function TaskListPage() {
                 <Title level={3} style={{ margin: 0 }}>审核任务列表</Title>
                 <Space>
                     <Select
-                        placeholder="按状态筛选"
+                        placeholder='按状态筛选'
                         allowClear
-                        style={{ width: 140 }}
+                        style={{ width: 180 }}
                         value={statusFilter}
                         onChange={(v: TaskStatus | undefined) => {
                             setStatusFilter(v);
                             setPage(1);
                         }}
-                        options={Object.entries(STATUS_TAG_CONFIG).map(([value, { label }]) => ({
-                            value,
-                            label,
-                        }))}
+                        options={Object.entries(STATUS_TAG_CONFIG).map(([value, cfg]) => ({ value, label: cfg.label }))}
                     />
-                    <Button
-                        icon={<ReloadOutlined />}
-                        onClick={() => void loadTasks()}
-                    >
-                        刷新
-                    </Button>
+                    <Button icon={<ReloadOutlined />} onClick={() => void loadTasks()}>刷新</Button>
                 </Space>
             </div>
 
@@ -163,9 +137,9 @@ export default function TaskListPage() {
                 style={{ marginTop: 16 }}
                 columns={columns}
                 dataSource={data?.items ?? []}
-                rowKey="id"
+                rowKey='id'
                 loading={loading}
-                scroll={{ x: 1100 }}
+                scroll={{ x: 1200 }}
                 pagination={{
                     current: page,
                     pageSize,

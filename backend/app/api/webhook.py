@@ -23,6 +23,8 @@ from app.database import get_db
 from app.models.merchant import GroupBinding
 from app.models.order_task import OrderTask, TaskStatus
 from app.schemas.webhook import (
+    DifyValidatePayload,
+    DifyValidateResponse,
     DifyWebhookPayload,
     SubscriptionPayload,
     WebhookMessage,
@@ -63,6 +65,31 @@ def _deterministic_uuid(value: str) -> uuid.UUID:
     return uuid.UUID(bytes=h[:16], version=4)
 
 
+def _normalize_text(text: str) -> str:
+    """Best-effort normalization for incoming text."""
+    s = (text or "").strip()
+    if not s:
+        return s
+
+    if "\\u" in s:
+        try:
+            unescaped = s.encode("utf-8").decode("unicode_escape")
+            if unescaped and unescaped != s:
+                s = unescaped
+        except Exception:
+            pass
+
+    for src in ("latin1", "cp1252"):
+        try:
+            repaired = s.encode(src).decode("utf-8")
+            if repaired and repaired != s:
+                s = repaired
+                break
+        except Exception:
+            continue
+
+    return s
+
 # ── Helper: send reply to WeChat group via operator ───────────────────
 
 async def notify_wechat_group(
@@ -90,14 +117,20 @@ async def notify_wechat_group(
         payload["at"] = at  # type: ignore[assignment]
 
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(url, json=payload)
-            if resp.status_code == 200:
-                logger.info("Reply sent to group '%s': %s", session, content[:60])
-                return True
-            else:
-                logger.warning("operator reply failed: status=%d body=%s",
-                               resp.status_code, resp.text[:200])
+        async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:
+            # Retry up to 3 times with delay (operator may be busy)
+            for attempt in range(3):
+                resp = await client.post(url, json=payload)
+                if resp.status_code in (200, 202):
+                    logger.info("Reply sent to group '%s': %s", session, content[:60])
+                    return True
+                if resp.status_code >= 500 and attempt < 2:
+                    import asyncio
+                    await asyncio.sleep(1.0 * (attempt + 1))
+                    logger.info("Retrying operator send (attempt %d, status=%d)", attempt + 2, resp.status_code)
+                    continue
+                logger.warning("operator reply failed: status=%d url=%s body=%s",
+                               resp.status_code, url, resp.text[:200])
                 return False
     except Exception as e:
         logger.warning("Failed to send reply to operator: %s", e)
@@ -159,7 +192,7 @@ async def receive_message(
         group_id=data.group_id,
         user_id=data.user_id,
         message_type=data.message_type,
-        raw_text=data.content if data.message_type == "text" else "",
+        raw_text=_normalize_text(data.content) if data.message_type == "text" else "",
         raw_media_url=data.media_url if data.message_type == "image" else "",
         status=TaskStatus.PENDING,
     )
@@ -171,7 +204,17 @@ async def receive_message(
     logger.info("Created task %s for group %s (merchant %s)",
                 task_id_str, data.group_id, binding.merchant_id)
 
-    # ── 4. Fire-and-forget async AI parsing ───────────────────────────
+    # ── 4. Immediate acknowledgment for images ────────────────────────
+    if data.message_type == "image":
+        asyncio.create_task(
+            notify_wechat_group(
+                session=data.group_id,
+                content="已收到图片，正在识别中，请稍候...",
+                at=[data.user_id] if data.user_id else None,
+            )
+        )
+
+    # ── 5. Fire-and-forget async AI parsing ───────────────────────────
     asyncio.create_task(parse_order_task(task_id_str))
 
     return WebhookResponse(
@@ -240,8 +283,8 @@ async def receive_dify_message(
         group_id=group_id,
         user_id=user_id,
         message_type="text",
-        raw_text=data.query,
-        status=TaskStatus.PENDING,
+        raw_text=_normalize_text(data.query),
+        status=TaskStatus.PENDING_MANUAL_SKU if data.force_manual else TaskStatus.PENDING,
     )
     db.add(task)
     await db.commit()
@@ -251,13 +294,60 @@ async def receive_dify_message(
     logger.info("Created task %s from Dify for group '%s' (merchant %s)",
                 task_id_str, group_id, binding.merchant_id)
 
-    # ── 5. Async AI parsing ───────────────────────────────────────────
-    asyncio.create_task(parse_order_task(task_id_str))
+    # ── 5. Async AI parsing or Manual Hang ────────────────────────────
+    if data.force_manual:
+        logger.info("Task %s is paused waiting for manual SKU addition", task_id_str)
+        return WebhookResponse(
+            status="accepted",
+            task_id=task_id_str,
+            message="多次识别失败，订单已转交人工核对补充",
+        )
+    else:
+        asyncio.create_task(parse_order_task(task_id_str))
+        return WebhookResponse(
+            status="accepted",
+            task_id=task_id_str,
+            message="订单消息已接收，正在处理",
+        )
 
-    return WebhookResponse(
-        status="accepted",
-        task_id=task_id_str,
-        message="订单消息已接收，正在处理",
+
+@router.post("/dify/validate", response_model=DifyValidateResponse)
+async def validate_dify_message(
+    data: DifyValidatePayload,
+    db: AsyncSession = Depends(get_db),
+) -> DifyValidateResponse:
+    """Validate an order message from Dify before submitting.
+    
+    Used by Dify HTTP node to check if the order is clear enough
+    (has quantities, SKUs exist) before confirming.
+    """
+    from app.schemas.webhook import DifyValidateResponse
+    from app.services.ai_service import validate_order_text
+
+    # 1. Parse user → group_id
+    group_id, _ = _parse_operator_user(data.user)
+    if not group_id:
+        return DifyValidateResponse(
+            is_valid=False,
+            reply_suggest="系统错误：无法识别群名。",
+        )
+
+    # 2. Group binding check to get customer_id and salemenu_ids
+    binding_result = await db.execute(
+        select(GroupBinding)
+        .where(GroupBinding.wx_group_id == group_id)
+    )
+    binding = binding_result.scalar_one_or_none()
+    customer_id = binding.gm_customer_id if binding else None
+    salemenu_ids = binding.salemenu_ids if binding else None
+
+    # 3. Stateless validation
+    result = await validate_order_text(_normalize_text(data.query), customer_id, salemenu_ids=salemenu_ids)
+    
+    return DifyValidateResponse(
+        is_valid=result["is_valid"],
+        reply_suggest=result["reply_suggest"],
+        parsed_items=result["parsed_items"],
     )
 
 
@@ -372,7 +462,7 @@ async def receive_subscription_message(
         group_id=group_id,
         user_id=user_id,
         message_type=message_type,
-        raw_text=data.content if message_type == "text" else "",
+        raw_text=_normalize_text(data.content) if message_type == "text" else "",
         raw_media_url=media_url if message_type == "image" else "",
         status=TaskStatus.PENDING,
     )
@@ -384,7 +474,17 @@ async def receive_subscription_message(
     logger.info("Created task %s from subscription for group '%s'",
                 task_id_str, group_id)
 
-    # ── 6. Async AI parsing ───────────────────────────────────────────
+    # ── 6. Immediate acknowledgment for images ────────────────────────
+    if message_type == "image":
+        asyncio.create_task(
+            notify_wechat_group(
+                session=group_id,
+                content="已收到图片，正在识别中，请稍候...",
+                at=[user_id] if user_id and user_id != "unknown" else None,
+            )
+        )
+
+    # ── 7. Async AI parsing ───────────────────────────────────────────
     asyncio.create_task(parse_order_task(task_id_str))
 
     return WebhookResponse(

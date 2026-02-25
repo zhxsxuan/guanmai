@@ -1,16 +1,16 @@
 """AI parsing service: LLM-based structured extraction of order items.
 
 Flow:
-    Text message  → LLM structured extraction → Pre-order JSON
-    Image message → OCR (pluggable) → text → LLM structured extraction → Pre-order JSON
+    Text message  鈫?LLM structured extraction 鈫?Pre-order JSON
+    Image message 鈫?OCR (pluggable) 鈫?text 鈫?LLM structured extraction 鈫?Pre-order JSON
 
 Output format matches tech spec:
     {
         "items": [
             {
-                "raw_name": "青菜",
+                "raw_name": "闈掕彍",
                 "quantity": 50,
-                "unit": "斤",
+                "unit": "鏂?,
                 "suggest_sku_id": null,
                 "confidence": 0.85
             }
@@ -32,87 +32,293 @@ from app.services.ocr_service import get_ocr_provider
 
 logger = logging.getLogger(__name__)
 
-# ── LLM System Prompt ────────────────────────────────────────────────
+# 鈹€鈹€ LLM System Prompt 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
-SYSTEM_PROMPT = """你是一个专业的订单解析助手。你的任务是从用户发来的微信消息中，提取出订购商品的结构化信息。
+SYSTEM_PROMPT = """浣犳槸涓€涓笓涓氱殑璁㈠崟瑙ｆ瀽鍔╂墜銆備綘鐨勪换鍔℃槸浠庣敤鎴峰彂鏉ョ殑寰俊娑堟伅涓紝鎻愬彇鍑鸿璐晢鍝佺殑缁撴瀯鍖栦俊鎭€?
 
-# 输出格式
-请严格输出 JSON 格式，不要输出任何其他内容（不要 markdown、不要解释）：
+# 杈撳嚭鏍煎紡
+璇蜂弗鏍艰緭鍑?JSON 鏍煎紡锛屼笉瑕佽緭鍑轰换浣曞叾浠栧唴瀹癸紙涓嶈 markdown銆佷笉瑕佽В閲婏級锛?
 {
   "items": [
     {
-      "raw_name": "商品原始名称",
-      "quantity": 数量（数字，无法判断时填 null）,
-      "unit": "单位（斤/公斤/个/箱/份等，无法判断时填 null）",
-      "note": "备注信息（如有）"
+      "raw_name": "鍟嗗搧鍘熷鍚嶇О",
+      "quantity": 鏁伴噺锛堟暟瀛楋紝鏃犳硶鍒ゆ柇鏃跺～ null锛?
+      "unit": "鍗曚綅锛堟枻/鍏枻/涓?绠?浠界瓑锛屾棤娉曞垽鏂椂濉?null锛?,
+      "note": "澶囨敞淇℃伅锛堝鏈夛級"
     }
   ],
-  "receive_time": "消息中提到的收货/送达时间的原始表述（如有）",
-  "receive_date": "推算出的具体收货日期，格式 YYYY-MM-DD（如有）"
+  "receive_time": "娑堟伅涓彁鍒扮殑鏀惰揣/閫佽揪鏃堕棿鐨勫師濮嬭〃杩帮紙濡傛湁锛?,
+  "receive_date": "鎺ㄧ畻鍑虹殑鍏蜂綋鏀惰揣鏃ユ湡锛屾牸寮?YYYY-MM-DD锛堝鏈夛級"
 }
 
-# 处理规则
-1. 每个商品一条记录，即使写在一行里也要拆开
-2. 数量必须是数字，不要包含单位
-3. 注意区分中文数字（两斤→2）和阿拉伯数字
-4. "大白菜2颗" → raw_name:"大白菜", quantity:2, unit:"颗"
-5. 如果消息不是订购内容（比如聊天、表情包），返回 {"items": []}
-6. 遇到 "×" "x" "*" 都应解读为乘号，表示数量
-7. 保留原始名称，不要修改或标准化商品名
+# 澶勭悊瑙勫垯
+1. 姣忎釜鍟嗗搧涓€鏉¤褰曪紝鍗充娇鍐欏湪涓€琛岄噷涔熻鎷嗗紑
+2. 鏁伴噺蹇呴』鏄暟瀛楋紝涓嶈鍖呭惈鍗曚綅
+3. 娉ㄦ剰鍖哄垎涓枃鏁板瓧锛堜袱鏂も啋2锛夊拰闃挎媺浼暟瀛?
+4. "澶х櫧鑿?棰? 鈫?raw_name:"澶х櫧鑿?, quantity:2, unit:"棰?
+5. 濡傛灉娑堟伅涓嶆槸璁㈣喘鍐呭锛堟瘮濡傝亰澶┿€佽〃鎯呭寘锛夛紝杩斿洖 {"items": []}
+6. 閬囧埌 "脳" "x" "*" 閮藉簲瑙ｈ涓轰箻鍙凤紝琛ㄧず鏁伴噺
+7. 淇濈暀鍘熷鍚嶇О锛屼笉瑕佷慨鏀规垨鏍囧噯鍖栧晢鍝佸悕
 
-# 收货时间提取规则
-1. 如果消息提到收货/送达时间，提取原始表述到 receive_time
-2. 根据今天日期推算具体日期填入 receive_date
-3. "明天" → 今天+1天; "后天" → 今天+2天; "周五" → 最近的周五
-4. 如果没有提到时间，receive_time 和 receive_date 都填 null
-5. 例："明天要 白菜50斤" → receive_time: "明天", receive_date: "2026-02-20"
+# 鏀惰揣鏃堕棿鎻愬彇瑙勫垯
+1. 濡傛灉娑堟伅鎻愬埌鏀惰揣/閫佽揪鏃堕棿锛屾彁鍙栧師濮嬭〃杩板埌 receive_time
+2. 鏍规嵁浠婂ぉ鏃ユ湡鎺ㄧ畻鍏蜂綋鏃ユ湡濉叆 receive_date
+3. "鏄庡ぉ" 鈫?浠婂ぉ+1澶? "鍚庡ぉ" 鈫?浠婂ぉ+2澶? "鍛ㄤ簲" 鈫?鏈€杩戠殑鍛ㄤ簲
+4. 濡傛灉娌℃湁鎻愬埌鏃堕棿锛宺eceive_time 鍜?receive_date 閮藉～ null
+5. 渚嬶細"鏄庡ぉ瑕?鐧借彍50鏂? 鈫?receive_time: "鏄庡ぉ", receive_date: "2026-02-20"
 
-# 上下文感知（非常重要）
-当提供了用户的近期聊天记录时，你**必须**结合上下文来理解当前消息：
-- 如果当前消息只有数量没有商品名（如"再来3斤"、"再加5个"），**必须**从聊天记录中找到最近提到的商品名来补全
-  - 例：上文"买5斤土豆"，当前"再来3斤" → raw_name:"土豆", quantity:3, unit:"斤"
-- 如果用户说"和上次一样"或"再来一次"，参考最近的订单内容
-- 如果用户说"改成X斤"或"那个不要了"，结合上文理解修改
-- 如果上下文中有多种商品，选择最近一次提到的商品
-- 只有当上下文完全无法帮助理解时，才将 raw_name 标记为当前消息原文
+# 涓婁笅鏂囨劅鐭ワ紙闈炲父閲嶈锛?
+褰撴彁渚涗簡鐢ㄦ埛鐨勮繎鏈熻亰澶╄褰曟椂锛屼綘**蹇呴』**缁撳悎涓婁笅鏂囨潵鐞嗚В褰撳墠娑堟伅锛?
+- 濡傛灉褰撳墠娑堟伅鍙湁鏁伴噺娌℃湁鍟嗗搧鍚嶏紙濡?鍐嶆潵3鏂?銆?鍐嶅姞5涓?锛夛紝**蹇呴』**浠庤亰澶╄褰曚腑鎵惧埌鏈€杩戞彁鍒扮殑鍟嗗搧鍚嶆潵琛ュ叏
+  - 渚嬶細涓婃枃"涔?鏂ゅ湡璞?锛屽綋鍓?鍐嶆潵3鏂? 鈫?raw_name:"鍦熻眴", quantity:3, unit:"鏂?
+- 濡傛灉鐢ㄦ埛璇?鍜屼笂娆′竴鏍?鎴?鍐嶆潵涓€娆?锛屽弬鑰冩渶杩戠殑璁㈠崟鍐呭
+- 濡傛灉鐢ㄦ埛璇?鏀规垚X鏂?鎴?閭ｄ釜涓嶈浜?锛岀粨鍚堜笂鏂囩悊瑙ｄ慨鏀?
+- 濡傛灉涓婁笅鏂囦腑鏈夊绉嶅晢鍝侊紝閫夋嫨鏈€杩戜竴娆℃彁鍒扮殑鍟嗗搧
+- 鍙湁褰撲笂涓嬫枃瀹屽叏鏃犳硶甯姪鐞嗚В鏃讹紝鎵嶅皢 raw_name 鏍囪涓哄綋鍓嶆秷鎭師鏂?
 """
 
-CONTEXT_TEMPLATE = """# 该用户近期的聊天记录（仅供参考）
+MULTI_GROUP_PROMPT = """
+# 多日期/多门店输出规则
+
+当输入包含 **多个日期** 和/或 **多个门店** 时，按 (日期, 门店) 组合拆分为 date_groups：
+{
+  "date_groups": [
+    {"receive_date": "2026-01-19", "store_name": "默认", "items": [{"raw_name": "...", "quantity": 1, "unit": "斤", "note": null}]},
+    {"receive_date": "2026-01-20", "store_name": "默认", "items": [{"raw_name": "...", "quantity": 2, "unit": "斤", "note": null}]}
+  ],
+  "items": [],
+  "receive_time": null,
+  "receive_date": null
+}
+
+使用 date_groups 的场景：
+1. 表格中有"日期""月""日"列，不同行属于不同日期 → 按日期分组
+2. 表格中有多个门店列（矩阵表）→ 按门店分组（store_name=列名，receive_date 相同）
+3. 同时有多日期+多门店 → 按 (日期, 门店) 组合分组
+
+如果只有一个日期、一个客户，不要用 date_groups，直接用顶层 items[] + receive_date。
+store_name 默认值为"默认"。
+日期格式统一为 YYYY-MM-DD。
+"""
+
+CONTEXT_TEMPLATE = """# 璇ョ敤鎴疯繎鏈熺殑鑱婂ぉ璁板綍锛堜粎渚涘弬鑰冿級
 {context}
 
-# 当前需要解析的订单消息
+# 褰撳墠闇€瑕佽В鏋愮殑璁㈠崟娑堟伅
 {text}"""
 
-NO_CONTEXT_TEMPLATE = """请从以下消息中提取订购商品信息：
+NO_CONTEXT_TEMPLATE = """璇蜂粠浠ヤ笅娑堟伅涓彁鍙栬璐晢鍝佷俊鎭細
 
 {text}"""
 
-# ── LLM Client ───────────────────────────────────────────────────────
+# 鈹€鈹€ LLM Client 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 
 def _format_context(chat_history: list[dict]) -> str:
     """Format Dify chat history into readable text for the LLM."""
     lines = []
     for msg in chat_history:
-        role = "用户" if msg["role"] == "user" else "机器人"
+        role = "user" if msg["role"] == "user" else "assistant"
         lines.append(f"{role}: {msg['content']}")
     return "\n".join(lines)
 
 
 def _parse_llm_json(content: str) -> dict:
     """Strip markdown fences and parse JSON from LLM response."""
+    try:
+        return json.loads(_strip_llm_fences(content))
+    except json.JSONDecodeError:
+        logger.error("LLM returned invalid JSON: %s", content[:200])
+        return {"items": []}
+
+
+SKU_RERANK_PROMPT = """你是一个商品名称匹配专家。以下是顾客订购的商品和系统从数据库中找到的候选SKU。
+请为每个商品选择最准确的SKU匹配，或标记为"无匹配"。
+
+判断规则：
+1. 候选SKU必须确实是顾客想要购买的商品
+2. 如果原始名称明显不是食品/商品名（如人名、打错字完全无法推断原意等），标记为无匹配
+3. 如果所有候选SKU都不符合顾客的需求，标记为无匹配
+4. 允许的模糊匹配：简称↔全称（如"白菜"↔"大白菜"）、常见别名、可推断的轻微错别字（如"波菜"→"菠菜"）
+
+请严格输出JSON数组，不要输出任何其他内容（不要markdown、不要解释）：
+[
+  {"index": 0, "sku_id": "选中的SKU_ID或null", "sku_name": "选中的SKU名或null", "confidence": 0.0到1.0},
+  ...
+]"""
+
+
+def _strip_llm_fences(content: str) -> str:
+    """Remove markdown code fences from LLM output."""
     content = content.strip()
     if content.startswith("```"):
         content = content.split("\n", 1)[1] if "\n" in content else content[3:]
     if content.endswith("```"):
         content = content[:-3]
-    content = content.strip()
+    return content.strip()
+
+
+async def _llm_rerank_skus(items_with_candidates: list[dict]) -> list[dict]:
+    """Use LLM to select the best SKU from candidates for each item.
+
+    Returns a list of dicts, one per input item, with keys:
+        sku_id, sku_name, confidence  (sku_id=None means no match)
+    """
+    lines: list[str] = []
+    for idx, item in enumerate(items_with_candidates):
+        raw_name = item.get("raw_name", "")
+        qty = item.get("quantity", "?")
+        unit = item.get("unit") or ""
+        candidates = item.get("candidates", [])
+
+        lines.append(f"\n商品{idx}: \"{raw_name}\" ({qty}{unit})")
+        if not candidates:
+            lines.append("  无候选SKU")
+        else:
+            for ci, c in enumerate(candidates):
+                letter = chr(65 + ci)
+                lines.append(
+                    f"  [{letter}] {c['sku_name']} (ID: {c['gm_sku_id']}, 置信度: {c['confidence']})"
+                )
+
+    payload = {
+        "model": settings.llm_model,
+        "messages": [
+            {"role": "system", "content": SKU_RERANK_PROMPT},
+            {"role": "user", "content": "\n".join(lines)},
+        ],
+        "temperature": 0.0,
+        "max_tokens": 1000,
+    }
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {settings.llm_api_key}",
+    }
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.post(
+            f"{settings.llm_api_base_url}/chat/completions",
+            headers=headers,
+            json=payload,
+        )
+        resp.raise_for_status()
+        content = resp.json()["choices"][0]["message"]["content"]
 
     try:
-        return json.loads(content)
+        selections = json.loads(_strip_llm_fences(content))
+        if not isinstance(selections, list):
+            selections = []
     except json.JSONDecodeError:
-        logger.error("LLM returned invalid JSON: %s", content[:200])
-        return {"items": []}
+        logger.error("LLM SKU reranking returned invalid JSON: %s", content[:300])
+        selections = []
+
+    # Validate: ensure returned sku_ids actually exist in candidates
+    for sel in selections:
+        sku_id = sel.get("sku_id")
+        if not sku_id:
+            continue
+        sel_idx = sel.get("index", -1)
+        if 0 <= sel_idx < len(items_with_candidates):
+            valid_ids = {c["gm_sku_id"] for c in items_with_candidates[sel_idx].get("candidates", [])}
+            if sku_id not in valid_ids:
+                logger.warning("LLM selected sku_id %s not in candidates, ignoring", sku_id)
+                sel["sku_id"] = None
+                sel["sku_name"] = None
+                sel["confidence"] = 0.0
+
+    return selections
+
+
+async def match_and_rerank_items(
+    db: "AsyncSession",
+    items: list[dict],
+    customer_id: str | None = None,
+    salemenu_ids: list[str] | None = None,
+) -> list[dict]:
+    """Match items to SKUs using traditional matching + LLM reranking.
+
+    1. Gather top-N candidates per item via traditional 3-layer matching.
+    2. Items with an exact match (confidence >= 0.95) are used directly.
+    3. For the rest, one LLM call selects the best candidate or rejects all.
+    4. If LLM call fails, falls back to the best traditional candidate above
+       the configured threshold.
+    """
+    from app.services.sku_service import get_candidates_for_items
+
+    items = await get_candidates_for_items(
+        db, items, customer_id=customer_id, salemenu_ids=salemenu_ids,
+    )
+
+    exact_threshold = 0.95
+    fallback_threshold = settings.sku_match_threshold
+
+    needs_rerank_indices: list[int] = []
+    for idx, item in enumerate(items):
+        candidates = item.get("candidates", [])
+        if candidates and candidates[0]["confidence"] >= exact_threshold:
+            best = candidates[0]
+            item["suggest_sku_id"] = best["gm_sku_id"]
+            item["suggest_sku_name"] = best["sku_name"]
+            item["confidence"] = best["confidence"]
+            item["unit_price"] = best.get("sale_price")
+        else:
+            needs_rerank_indices.append(idx)
+
+    if needs_rerank_indices and settings.llm_api_key:
+        rerank_items = [items[i] for i in needs_rerank_indices]
+        try:
+            selections = await _llm_rerank_skus(rerank_items)
+            sel_map = {s.get("index", -1): s for s in selections}
+
+            for sel_idx, orig_idx in enumerate(needs_rerank_indices):
+                sel = sel_map.get(sel_idx, {})
+                sku_id = sel.get("sku_id")
+                if sku_id:
+                    price = None
+                    for c in items[orig_idx].get("candidates", []):
+                        if c["gm_sku_id"] == sku_id:
+                            price = c.get("sale_price")
+                            break
+                    items[orig_idx]["suggest_sku_id"] = sku_id
+                    items[orig_idx]["suggest_sku_name"] = sel.get("sku_name")
+                    items[orig_idx]["confidence"] = float(sel.get("confidence", 0.85))
+                    items[orig_idx]["unit_price"] = price
+                else:
+                    items[orig_idx]["suggest_sku_id"] = None
+                    items[orig_idx]["suggest_sku_name"] = None
+                    items[orig_idx]["confidence"] = 0.0
+                    items[orig_idx]["unit_price"] = None
+        except Exception:
+            logger.exception("LLM SKU reranking failed, falling back to traditional matching")
+            _apply_fallback(items, needs_rerank_indices, fallback_threshold)
+    else:
+        _apply_fallback(items, needs_rerank_indices, fallback_threshold)
+
+    for item in items:
+        item.pop("candidates", None)
+
+    matched = sum(1 for item in items if item.get("suggest_sku_id"))
+    logger.info("SKU matching+reranking: %d/%d items matched", matched, len(items))
+    return items
+
+
+def _apply_fallback(
+    items: list[dict], indices: list[int], threshold: float,
+) -> None:
+    """Fill in SKU from the best traditional candidate above *threshold*."""
+    for idx in indices:
+        candidates = items[idx].get("candidates", [])
+        if candidates and candidates[0]["confidence"] >= threshold:
+            best = candidates[0]
+            items[idx]["suggest_sku_id"] = best["gm_sku_id"]
+            items[idx]["suggest_sku_name"] = best["sku_name"]
+            items[idx]["confidence"] = best["confidence"]
+            items[idx]["unit_price"] = best.get("sale_price")
+        else:
+            items[idx]["suggest_sku_id"] = None
+            items[idx]["suggest_sku_name"] = None
+            items[idx]["confidence"] = 0.0
+            items[idx]["unit_price"] = None
 
 
 async def _call_llm(
@@ -138,7 +344,7 @@ async def _call_llm(
     payload = {
         "model": settings.llm_model,
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": SYSTEM_PROMPT + "\n\n" + MULTI_GROUP_PROMPT},
             {"role": "user", "content": user_content},
         ],
         "temperature": 0.1,
@@ -163,7 +369,7 @@ async def _call_llm_with_image(
 ) -> dict:
     """Call a vision LLM to directly extract order items from an image.
 
-    Skips OCR entirely — sends the image + order extraction prompt
+    Skips OCR entirely 鈥?sends the image + order extraction prompt
     to a multimodal model and gets structured JSON back.
     """
     import base64
@@ -181,10 +387,13 @@ async def _call_llm_with_image(
     data_uri = f"data:{media_type};base64,{b64_data}"
 
     # Build user content with image
-    user_text = "请从这张图片中提取所有订购商品信息。"
+    user_text = "Please extract all order items from this image."
     if chat_context:
         context_str = _format_context(chat_context)
-        user_text = f"# 该用户近期的聊天记录（仅供参考）\n{context_str}\n\n# 请从这张图片中提取所有订购商品信息。"
+        user_text = (
+            f"# Recent chat context (reference only)\\n{context_str}\\n\\n"
+            "# Please extract all order items from this image."
+        )
 
     user_content = [
         {"type": "text", "text": user_text},
@@ -199,7 +408,7 @@ async def _call_llm_with_image(
     payload = {
         "model": model,
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": SYSTEM_PROMPT + "\n\n" + MULTI_GROUP_PROMPT},
             {"role": "user", "content": user_content},
         ],
         "temperature": 0.1,
@@ -220,7 +429,76 @@ async def _call_llm_with_image(
     return _parse_llm_json(result["choices"][0]["message"]["content"])
 
 
-# ── AI Parse Service ─────────────────────────────────────────────────
+# 鈹€鈹€ Image Classification 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+
+IMAGE_CLASSIFY_PROMPT = """鍒ゆ柇杩欏紶鍥剧墖鏄惁鍖呭惈璁㈣喘/閲囪喘淇℃伅锛堝鍟嗗搧鍚嶇О鍜屾暟閲忕殑鍒楄〃锛夈€?
+
+鍙洖澶嶄竴涓?JSON 瀵硅薄锛屾牸寮忓涓嬶細
+{"is_order": true/false, "reason": "绠€鐭鏄?}
+
+- is_order=true: 鍥剧墖鍖呭惈璁㈣喘娓呭崟銆侀噰璐竻鍗曘€佽彍鍗曚笅鍗曠瓑
+- is_order=false: 鍥剧墖鏄亰澶╄〃鎯呭寘銆侀鏅収銆佽嚜鎷嶃€佹埅鍥剧瓑闈炶鍗曞唴瀹?
+"""
+
+
+async def _classify_image(img_bytes: bytes, media_type: str) -> tuple[bool, str]:
+    """Classify whether an image contains order information.
+
+    Returns (is_order, reason).
+    """
+    import base64
+
+    api_key = settings.llm_api_key
+    api_base = settings.llm_api_base_url
+    model = settings.ocr_model or settings.llm_model
+
+    if not api_key:
+        # If no API key, assume it's an order (safe fallback)
+        return True, "no API key configured"
+
+    b64_data = base64.b64encode(img_bytes).decode()
+    data_uri = f"data:{media_type};base64,{b64_data}"
+
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {api_key}",
+    }
+
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": "You are an image classification assistant."},
+            {"role": "user", "content": [
+                {"type": "text", "text": IMAGE_CLASSIFY_PROMPT},
+                {"type": "image_url", "image_url": {"url": data_uri}},
+            ]},
+        ],
+        "temperature": 0.1,
+        "max_tokens": 200,
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
+            response = await client.post(
+                f"{api_base}/chat/completions",
+                headers=headers,
+                json=payload,
+            )
+            response.raise_for_status()
+            result = response.json()
+
+        content = result["choices"][0]["message"]["content"]
+        parsed = _parse_llm_json(content)
+        is_order = parsed.get("is_order", True)
+        reason = parsed.get("reason", "")
+        logger.info("Image classification: is_order=%s, reason=%s", is_order, reason)
+        return is_order, reason
+    except Exception:
+        logger.exception("Image classification failed, assuming order")
+        return True, "classification failed"
+
+
+# 鈹€鈹€ AI Parse Service 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 _bg_engine = create_async_engine(settings.database_url, echo=False)
 _bg_session_factory = async_sessionmaker(_bg_engine, expire_on_commit=False)
@@ -233,7 +511,7 @@ async def parse_order_task(task_id: str) -> None:
 
     Flow:
         1. Load task from DB
-        2. If image → OCR extract text; if text → use raw_text directly
+        2. If image 鈫?OCR extract text; if text 鈫?use raw_text directly
         3. Call LLM for structured extraction
         4. Save ai_result_json to the task
     """
@@ -261,6 +539,16 @@ async def parse_order_task(task_id: str) -> None:
                 media_url = task.raw_media_url or ""
                 if not media_url:
                     logger.info("No media_url for image task %s", task_id)
+                    group_id_copy = task.group_id
+                    user_id_copy = task.user_id
+                    await db.delete(task)
+                    await db.commit()
+                    from app.api.webhook import notify_wechat_group
+                    await notify_wechat_group(
+                        session=group_id_copy,
+                        content="图片数据缺失，请重新发送。",
+                        at=[user_id_copy] if user_id_copy else None,
+                    )
                     return
 
                 # Download and save a local copy for frontend display
@@ -277,7 +565,26 @@ async def parse_order_task(task_id: str) -> None:
                 task.raw_media_url = f"/static/images/{img_filename}"
                 logger.info("Saved image to %s", img_path)
 
-            # ── Fetch Dify chat context if enabled ────────────────────
+                # 鈹€鈹€ Image intent classification 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+                is_order, classify_reason = await _classify_image(img_bytes, media_type)
+                if not is_order:
+                    logger.info(
+                        "Image is NOT an order for task %s: %s", task_id, classify_reason
+                    )
+                    # Reply first, then remove the task entirely
+                    group_id_copy = task.group_id
+                    user_id_copy = task.user_id
+                    from app.api.webhook import notify_wechat_group
+                    await notify_wechat_group(
+                        session=group_id_copy,
+                        content="这张图片看起来不是订购清单哦~ 如需下单，请发送包含商品名称和数量的图片或文字。",
+                        at=[user_id_copy] if user_id_copy else None,
+                    )
+                    await db.delete(task)
+                    await db.commit()
+                    logger.info("Deleted non-order task %s", task_id)
+                    return
+            # 鈹€鈹€ Fetch Dify chat context if enabled 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
             chat_context = None
             if settings.use_dify and settings.dify_api_key:
                 try:
@@ -303,7 +610,7 @@ async def parse_order_task(task_id: str) -> None:
                         "Failed to fetch Dify context for task %s", task_id
                     )
 
-            # ── 3. Call AI for structured extraction ──────────────────
+            # 鈹€鈹€ 3. Call AI for structured extraction 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
             if task.message_type == "image" and img_bytes:
                 # Direct vision: send image to multimodal LLM
                 logger.info("Using direct vision LLM for image task %s", task_id)
@@ -320,60 +627,269 @@ async def parse_order_task(task_id: str) -> None:
                             task_id, text_to_parse[:100])
                 llm_result = await _call_llm(text_to_parse, chat_context)
 
-            # 4. Build ai_result_json matching ParsedItem schema
-            items = []
-            for item in llm_result.get("items", []):
-                items.append({
-                    "raw_name": item.get("raw_name", ""),
-                    "quantity": item.get("quantity"),
-                    "unit": item.get("unit"),
-                    "suggest_sku_id": None,
-                    "suggest_sku_name": None,
-                    "confidence": 0.0,
-                    "note": item.get("note"),
-                })
+            # 4. Build normalized item payload
+            def _normalize_items(raw_items: list[dict]) -> list[dict]:
+                normalized: list[dict] = []
+                for item in raw_items:
+                    normalized.append({
+                        "raw_name": item.get("raw_name", ""),
+                        "quantity": item.get("quantity"),
+                        "unit": item.get("unit"),
+                        "suggest_sku_id": None,
+                        "suggest_sku_name": None,
+                        "confidence": 0.0,
+                        "note": item.get("note"),
+                    })
+                return normalized
 
-            # 5. SKU matching — fill in suggest_sku_id / name / confidence
-            #    Resolve customer_id from group binding for scoped matching
+            # 5. SKU matching + LLM reranking (one batch for all items)
             from app.models.merchant import GroupBinding
-            from app.services.sku_service import match_items as sku_match
 
             customer_id = None
+            salemenu_ids = None
             binding_result = await db.execute(
                 select(GroupBinding).where(
                     GroupBinding.wx_group_id == task.group_id
                 )
             )
             binding = binding_result.scalar_one_or_none()
-            if binding and binding.gm_customer_id:
+            if binding:
                 customer_id = binding.gm_customer_id
-                logger.info("Task %s: matching SKUs for customer %s",
-                            task_id, customer_id)
+                salemenu_ids = binding.salemenu_ids
+                logger.info("Task %s: matching SKUs for customer %s, salemenus %s",
+                            task_id, customer_id, salemenu_ids)
 
-            items = await sku_match(db, items, customer_id=customer_id)
+            stores_result: list[dict] = []
+            date_groups_result: list[dict] = []
+            matched_items: list[dict] = []
+            raw_date_groups = llm_result.get("date_groups") or []
+            raw_stores = llm_result.get("stores") or []
+            global_date = llm_result.get("receive_date")
+
+            # Collect all items from every group for a single batch call
+            all_raw_items: list[dict] = []
+            group_meta: list[tuple[int, int, str, dict]] = []
+
+            if isinstance(raw_date_groups, list) and raw_date_groups:
+                for g in raw_date_groups:
+                    group_items = _normalize_items(g.get("items", []))
+                    start = len(all_raw_items)
+                    all_raw_items.extend(group_items)
+                    group_meta.append((start, len(group_items), "date_group", {
+                        "receive_date": str(g.get("receive_date", "")).strip() or None,
+                        "store_name": str(g.get("store_name", "默认")).strip() or "默认",
+                    }))
+            elif isinstance(raw_stores, list) and raw_stores:
+                for s in raw_stores:
+                    store_items = _normalize_items(s.get("items", []))
+                    start = len(all_raw_items)
+                    all_raw_items.extend(store_items)
+                    group_meta.append((start, len(store_items), "store", {
+                        "store_name": str(s.get("store_name", "")).strip() or "unknown_store",
+                    }))
+            else:
+                all_raw_items = _normalize_items(llm_result.get("items", []))
+
+            if all_raw_items:
+                all_raw_items = await match_and_rerank_items(
+                    db, all_raw_items,
+                    customer_id=customer_id,
+                    salemenu_ids=salemenu_ids,
+                )
+
+            if group_meta:
+                for start, count, gtype, info in group_meta:
+                    chunk = all_raw_items[start:start + count]
+                    if gtype == "date_group":
+                        date_groups_result.append({
+                            "receive_date": info["receive_date"],
+                            "store_name": info["store_name"],
+                            "items": chunk,
+                        })
+                    else:
+                        stores_result.append({
+                            "store_name": info["store_name"],
+                            "items": chunk,
+                        })
+                        date_groups_result.append({
+                            "receive_date": global_date,
+                            "store_name": info["store_name"],
+                            "items": chunk,
+                        })
+                    matched_items.extend(chunk)
+            else:
+                matched_items = all_raw_items
 
             ai_result = {
-                "items": items,
+                "items": matched_items,
+                "stores": stores_result or None,
+                "date_groups": date_groups_result or None,
                 "raw_text": text_to_parse,
                 "receive_time": llm_result.get("receive_time"),
-                "receive_date": llm_result.get("receive_date"),
+                "receive_date": global_date,
             }
+            # 6. Handle image with 0 items: not a real order → delete + reply
+            if not matched_items and task.message_type == "image":
+                logger.info("Image task %s produced 0 items, deleting", task_id)
+                group_id_copy = task.group_id
+                user_id_copy = task.user_id
+                await db.delete(task)
+                await db.commit()
+                from app.api.webhook import notify_wechat_group
+                try:
+                    await notify_wechat_group(
+                        session=group_id_copy,
+                        content="未能从图片中识别到商品信息。如需下单，请发送包含商品名称和数量的订购清单。",
+                        at=[user_id_copy] if user_id_copy else None,
+                    )
+                except Exception:
+                    logger.warning("Failed to send no-items reply for task %s", task_id)
+                return
 
-            # 6. Update task
+            # 7. Update task status and result
             task.ai_result_json = ai_result
+            if matched_items:
+                task.status = TaskStatus.REVIEWING
             await db.commit()
 
             logger.info(
                 "AI parsing complete for task %s: %d items extracted",
                 task_id,
-                len(items),
+                len(matched_items),
             )
+
+            # 8. Reply to user (for images with items)
+            if task.message_type == "image" and matched_items:
+                from app.api.webhook import notify_wechat_group
+                summary_parts = []
+                for item in matched_items[:5]:
+                    name = item.get("raw_name", "")
+                    qty = item.get("quantity", "")
+                    unit = item.get("unit", "")
+                    if qty:
+                        summary_parts.append(f"{name} {qty}{unit}")
+                    else:
+                        summary_parts.append(name)
+                summary = ", ".join(summary_parts)
+                if len(matched_items) > 5:
+                    summary += f" 等共{len(matched_items)}项"
+                reply = f"已识别到 {len(matched_items)} 个商品({summary})，正在生成订单，请到审核后台确认。"
+                try:
+                    await notify_wechat_group(
+                        session=task.group_id,
+                        content=reply,
+                        at=[task.user_id] if task.user_id else None,
+                    )
+                except Exception:
+                    logger.warning("Failed to send reply for task %s", task_id)
 
         except Exception:
             logger.exception("AI parsing failed for task %s", task_id)
-            try:
-                if task is not None:
-                    task.error_message = "AI 解析失败"
-                    await db.commit()
-            except Exception:
-                logger.exception("Failed to update error_message for task %s", task_id)
+            if task is not None:
+                group_id_copy = task.group_id
+                user_id_copy = task.user_id
+                is_image = task.message_type == "image"
+                has_result = task.ai_result_json is not None
+                try:
+                    if is_image and not has_result:
+                        await db.delete(task)
+                        await db.commit()
+                        logger.info("Deleted failed image task %s (no AI result)", task_id)
+                    else:
+                        task.status = TaskStatus.FAILED
+                        task.error_message = "AI 解析失败"
+                        await db.commit()
+                except Exception:
+                    logger.exception("Failed to clean up task %s", task_id)
+                if is_image:
+                    try:
+                        from app.api.webhook import notify_wechat_group
+                        await notify_wechat_group(
+                            session=group_id_copy,
+                            content="图片解析遇到问题，请重新发送。",
+                            at=[user_id_copy] if user_id_copy else None,
+                        )
+                    except Exception:
+                        pass
+
+async def validate_order_text(text: str, customer_id: str | None, salemenu_ids: list[str] | None = None) -> dict:
+    """Stateless validator used by Dify pre-check."""
+    if not text.strip():
+        return {
+            "is_valid": False,
+            "reply_suggest": "内容为空，请重新发送您需要订购的商品及数量。",
+            "parsed_items": [],
+        }
+
+    llm_result = await _call_llm(text, chat_context=None)
+
+    def _normalize_items(raw_items: list[dict]) -> list[dict]:
+        normalized: list[dict] = []
+        for item in raw_items:
+            normalized.append({
+                "raw_name": item.get("raw_name", ""),
+                "quantity": item.get("quantity"),
+                "unit": item.get("unit"),
+                "suggest_sku_id": None,
+                "suggest_sku_name": None,
+                "confidence": 0.0,
+                "note": item.get("note"),
+            })
+        return normalized
+
+    stores = llm_result.get("stores") or []
+    if isinstance(stores, list) and stores:
+        parsed_items = []
+        for s in stores:
+            for item in s.get("items", []):
+                one = item.copy()
+                one["store_name"] = str(s.get("store_name", "")).strip()
+                parsed_items.append(one)
+        items = _normalize_items(parsed_items)
+    else:
+        items = _normalize_items(llm_result.get("items", []))
+
+    if not items:
+        return {
+            "is_valid": False,
+            "reply_suggest": "没有识别到任何商品信息，请直接发送商品名和数量，例如：白菜50斤。",
+            "parsed_items": [],
+        }
+
+    from app.database import async_session_factory
+    from app.services.sku_service import match_items as sku_match
+
+    async with async_session_factory() as db:
+        items = await sku_match(db, items, customer_id=customer_id, salemenu_ids=salemenu_ids)
+
+    invalid_reasons = []
+    match_threshold = settings.sku_match_threshold
+    for item in items:
+        raw_name = item.get("raw_name", "")
+        qty = item.get("quantity")
+        sku_id = item.get("suggest_sku_id")
+        conf = item.get("confidence", 0)
+
+        if qty is None:
+            invalid_reasons.append(f"【{raw_name}】缺少数量")
+        if not sku_id or conf < match_threshold:
+            invalid_reasons.append(f"未找到与【{raw_name}】匹配的商品")
+
+    if invalid_reasons:
+        num_reasons = len(invalid_reasons)
+        if num_reasons > 2:
+            suggest = "部分商品信息缺失或不存在：" + "；".join(invalid_reasons[:2]) + f" 等 {num_reasons} 个问题，请补充。"
+        else:
+            suggest = "；".join(invalid_reasons) + "，请补充或确认名称是否正确。"
+
+        return {
+            "is_valid": False,
+            "reply_suggest": suggest,
+            "parsed_items": items,
+        }
+
+    return {
+        "is_valid": True,
+        "reply_suggest": "",
+        "parsed_items": items,
+    }

@@ -48,6 +48,8 @@ export interface GroupBindingCreateRequest {
     wx_group_name: string;
     gm_customer_id?: string;
     gm_customer_name?: string;
+    salemenu_ids?: string[];
+    store_mappings?: Record<string, string>;
 }
 
 export interface GroupBindingInfo {
@@ -56,5 +58,7 @@ export interface GroupBindingInfo {
     wx_group_name: string;
     gm_customer_id?: string;
     gm_customer_name?: string;
+    salemenu_ids?: string[];
+    store_mappings?: Record<string, string>;
     created_at: string;
 }

@@ -36,6 +36,22 @@ class DifyWebhookPayload(BaseModel):
     user: str = Field(..., description="格式: wxbot:{session}::{sender}")
     query: str = Field(..., description="用户消息内容")
     conversation_id: str = Field("", description="Dify conversation ID")
+    force_manual: bool = Field(False, description="如果是多次识别失败，Dify可传True强制转人工挂起")
+
+
+class DifyValidatePayload(BaseModel):
+    """Payload for pre-validating order messages from Dify."""
+    
+    query: str = Field(..., description="用户当前发送的订单内容")
+    user: str = Field(..., description="格式: wxbot:{session}::{sender}")
+
+
+class DifyValidateResponse(BaseModel):
+    """Response returned to Dify indicating if the order is valid or needs clarification."""
+    
+    is_valid: bool = Field(..., description="订单信息是否完整无歧义")
+    reply_suggest: str = Field("", description="如果无效，提供给用户的修正话术建议")
+    parsed_items: list[dict] = Field(default_factory=list, description="解析出的中间商品信息，供调试或拼装修饰")
 
 
 class SubscriptionPayload(BaseModel):

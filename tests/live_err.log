@@ -1,0 +1,23 @@
+Traceback (most recent call last):
+  File "D:\pageflux\guanmai\tests\run_live.py", line 3, in <module>
+    runpy.run_path('test_live_append.py', run_name='__main__')
+    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<frozen runpy>", line 287, in run_path
+  File "<frozen runpy>", line 98, in _run_module_code
+  File "<frozen runpy>", line 88, in _run_code
+  File "test_live_append.py", line 181, in <module>
+    asyncio.run(run_live_test())
+    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "C:\Users\space\miniconda3\Lib\asyncio\runners.py", line 195, in run
+    return runner.run(main)
+           ~~~~~~~~~~^^^^^^
+  File "C:\Users\space\miniconda3\Lib\asyncio\runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "C:\Users\space\miniconda3\Lib\asyncio\base_events.py", line 725, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "test_live_append.py", line 174, in run_live_test
+    await db.execute(delete(OrderTask).where(OrderTask.merchant_id == m_id))
+                            ^^^^^^^^^
+UnboundLocalError: cannot access local variable 'OrderTask' where it is not associated with a value

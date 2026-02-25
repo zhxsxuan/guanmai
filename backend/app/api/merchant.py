@@ -17,11 +17,10 @@ from app.schemas.auth import (
 )
 from app.services.auth_service import AuthService
 
-router = APIRouter(prefix="/merchant", tags=["商户管理"])
+router = APIRouter(prefix="/merchant", tags=["Merchant"])
 
 
 def _require_admin(user: User) -> None:
-    """Raise 403 if user is not an admin."""
     if user.role != UserRole.ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -29,14 +28,11 @@ def _require_admin(user: User) -> None:
         )
 
 
-# ── Operator Management ──────────────────────────────────────────────
-
 @router.get("/operators", response_model=list[OperatorResponse])
 async def list_operators(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> list[OperatorResponse]:
-    """List all operators for the current merchant."""
     _require_admin(current_user)
     service = AuthService(db)
     users = await service.list_operators(current_user.merchant_id)
@@ -59,7 +55,6 @@ async def create_operator(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> OperatorResponse:
-    """Create a new operator for the current merchant (admin only)."""
     _require_admin(current_user)
     service = AuthService(db)
     try:
@@ -88,7 +83,6 @@ async def delete_operator(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> None:
-    """Deactivate an operator (admin only)."""
     _require_admin(current_user)
     if user_id == current_user.id:
         raise HTTPException(
@@ -101,14 +95,11 @@ async def delete_operator(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="操作员不存在")
 
 
-# ── Group Binding Management ─────────────────────────────────────────
-
 @router.get("/groups", response_model=list[GroupBindingResponse])
 async def list_group_bindings(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> list[GroupBindingResponse]:
-    """List all WeChat group bindings for the current merchant."""
     result = await db.execute(
         select(GroupBinding)
         .where(GroupBinding.merchant_id == current_user.merchant_id)
@@ -122,6 +113,8 @@ async def list_group_bindings(
             wx_group_name=b.wx_group_name,
             gm_customer_id=b.gm_customer_id,
             gm_customer_name=b.gm_customer_name,
+            salemenu_ids=b.salemenu_ids,
+            store_mappings=b.store_mappings,
             created_at=b.created_at.isoformat(),
         )
         for b in bindings
@@ -134,10 +127,8 @@ async def create_group_binding(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> GroupBindingResponse:
-    """Bind a WeChat group to the current merchant (admin only)."""
     _require_admin(current_user)
 
-    # Check if group already bound for THIS merchant
     existing = await db.execute(
         select(GroupBinding).where(
             GroupBinding.wx_group_id == data.wx_group_id,
@@ -156,6 +147,8 @@ async def create_group_binding(
         wx_group_name=data.wx_group_name,
         gm_customer_id=data.gm_customer_id,
         gm_customer_name=data.gm_customer_name,
+        salemenu_ids=data.salemenu_ids,
+        store_mappings=data.store_mappings,
     )
     db.add(binding)
     await db.flush()
@@ -167,6 +160,8 @@ async def create_group_binding(
         wx_group_name=binding.wx_group_name,
         gm_customer_id=binding.gm_customer_id,
         gm_customer_name=binding.gm_customer_name,
+        salemenu_ids=binding.salemenu_ids,
+        store_mappings=binding.store_mappings,
         created_at=binding.created_at.isoformat(),
     )
 
@@ -177,7 +172,6 @@ async def delete_group_binding(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> None:
-    """Unbind a WeChat group (admin only)."""
     _require_admin(current_user)
     result = await db.execute(
         select(GroupBinding).where(

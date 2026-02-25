@@ -9,6 +9,8 @@ import type {
     TaskListResponse,
     TaskStatus,
     TaskUpdateRequest,
+    SpuCreateRequest,
+    SkuCreateRequest,
 } from '@/types';
 import type {
     GroupBindingCreateRequest,
@@ -38,6 +40,52 @@ export function setToken(token: string): void {
 
 export function clearToken(): void {
     localStorage.removeItem(TOKEN_KEY);
+}
+
+function tryDecodeLatin1Utf8(input: string): string {
+    const bytes = new Uint8Array(input.length);
+    for (let i = 0; i < input.length; i += 1) {
+        const code = input.charCodeAt(i);
+        if (code > 255) return input;
+        bytes[i] = code;
+    }
+    try {
+        return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+        return input;
+    }
+}
+
+function hasCjk(s: string): boolean {
+    return /[\u3400-\u9FFF]/.test(s);
+}
+
+function looksLikeMojibake(s: string): boolean {
+    return /[ÃÂÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞßæåäöçéèêëïñø]/.test(s)
+        || /[æåäöçé]/.test(s);
+}
+
+function fixTextRecursively<T>(value: T): T {
+    if (typeof value === 'string') {
+        if (!looksLikeMojibake(value) || hasCjk(value)) return value as T;
+        const repaired = tryDecodeLatin1Utf8(value);
+        if (repaired !== value && hasCjk(repaired)) {
+            return repaired as T;
+        }
+        return value as T;
+    }
+    if (Array.isArray(value)) {
+        return value.map((v) => fixTextRecursively(v)) as T;
+    }
+    if (value && typeof value === 'object') {
+        const obj = value as Record<string, unknown>;
+        const out: Record<string, unknown> = {};
+        Object.keys(obj).forEach((k) => {
+            out[k] = fixTextRecursively(obj[k]);
+        });
+        return out as T;
+    }
+    return value;
 }
 
 // ── Generic fetch wrapper ────────────────────────────────────────────
@@ -84,7 +132,11 @@ async function apiFetch<T>(
         throw new Error(detail);
     }
 
-    return res.json() as Promise<T>;
+    if (res.status === 204) {
+        return undefined as T;
+    }
+    const data = await res.json() as T;
+    return fixTextRecursively(data);
 }
 
 // ── Auth API ─────────────────────────────────────────────────────────
@@ -155,6 +207,43 @@ export async function confirmTask(
     data: TaskConfirmRequest,
 ): Promise<OrderTask> {
     return apiFetch<OrderTask>(`/tasks/${id}/confirm`, {
+        method: 'POST',
+        body: JSON.stringify(data),
+    });
+}
+
+export async function retryTask(id: string): Promise<OrderTask> {
+    return apiFetch<OrderTask>(`/tasks/${id}/retry`, {
+        method: 'POST',
+    });
+}
+
+// ── Product API ──────────────────────────────────────────────────────
+
+export async function fetchSalemenuList(): Promise<{ id: string; name: string }[]> {
+    const res = await apiFetch<{
+        data: Array<Record<string, unknown>>;
+    }>('/product/salemenus');
+    return (res.data ?? [])
+        .map((m) => {
+            const id =
+                String(m.id ?? m.salemenu_id ?? m.menu_id ?? '').trim();
+            const name =
+                String(m.name ?? m.salemenu_name ?? m.menu_name ?? m.title ?? id).trim();
+            return { id, name };
+        })
+        .filter((m) => m.id);
+}
+
+export async function createSpu(data: SpuCreateRequest): Promise<{ spu_id: string; message: string }> {
+    return apiFetch<{ spu_id: string; message: string }>('/product/spu', {
+        method: 'POST',
+        body: JSON.stringify(data),
+    });
+}
+
+export async function createSku(data: SkuCreateRequest): Promise<{ sku_id: string; message: string }> {
+    return apiFetch<{ sku_id: string; message: string }>('/product/sku', {
         method: 'POST',
         body: JSON.stringify(data),
     });
