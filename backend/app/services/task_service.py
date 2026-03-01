@@ -13,6 +13,44 @@ from app.schemas.task import AIParseResult, TaskConfirm, TaskCreate, TaskUpdate
 
 logger = logging.getLogger(__name__)
 
+# ── Guanmai API error code mapping ───────────────────────────────────
+
+_ERROR_3401_SUBTYPES: dict[int, str] = {
+    13: "授信超额",
+    14: "欠款未结清",
+    15: "财务状态冻结",
+    16: "先款后货用户，余额不足",
+    17: "未开放下单（截单时间已过或商户未审核）",
+}
+
+
+def _parse_guanmai_error(result: dict) -> str:
+    """Convert a Guanmai API error response into a user-friendly message."""
+    code = result.get("code")
+    msg = result.get("msg", "")
+    data = result.get("data")
+
+    if code == 3401 or str(code) == "3401":
+        sub_type = None
+        if isinstance(data, dict):
+            sub_type = data.get("type")
+        reason = _ERROR_3401_SUBTYPES.get(int(sub_type or 0), msg)
+        return f"观麦下单被拒: {reason}"
+
+    if code == 3402 or str(code) == "3402":
+        if isinstance(data, list):
+            items = []
+            for item in data[:5]:
+                if isinstance(item, dict):
+                    name = item.get("sku_name", item.get("sku_id", "?"))
+                    stock = item.get("sale_stock_count", "?")
+                    items.append(f"「{name}」(剩余 {stock})")
+            if items:
+                return f"库存不足: {', '.join(items)}"
+        return f"库存不足: {msg}"
+
+    return f"观麦下单失败 (code={code}): {msg}"
+
 
 class TaskService:
     """Service class for order task operations scoped by merchant_id."""
@@ -108,6 +146,7 @@ class TaskService:
         target_date: str,
         receive_begin: str,
         receive_end: str,
+        remark: str | None = None,
     ) -> tuple[str | None, bool]:
         """Create/append one Guanmai order for one customer."""
         from app.services.guanmai_client import get_guanmai_client
@@ -153,10 +192,17 @@ class TaskService:
                 for p in products:
                     sku_id = str(p["sku_id"])
                     add_amount = float(p["count"])
+                    spu_remark = p.get("spu_remark")
+                    
+                    item_def = {"sku_id": sku_id, "count": add_amount}
+                    if spu_remark:
+                        item_def["spu_remark"] = spu_remark
+                        
                     if sku_id in existing_sku_map:
-                        update_list.append({"sku_id": sku_id, "count": existing_sku_map[sku_id] + add_amount})
+                        item_def["count"] = existing_sku_map[sku_id] + add_amount
+                        update_list.append(item_def)
                     else:
-                        create_list.append({"sku_id": sku_id, "count": add_amount})
+                        create_list.append(item_def)
 
                 if update_list:
                     await client.update_order_sku(target_order_id, update_list)
@@ -169,13 +215,13 @@ class TaskService:
                 products=products,
                 receive_begin_time=receive_begin,
                 receive_end_time=receive_end,
+                remark=remark,
             )
             if not isinstance(result, dict):
                 raise RuntimeError(f"create_order unexpected response: {result!r}")
-            if result.get("code") not in (0, "0", None):
-                raise RuntimeError(
-                    f"Guanmai create_order failed: code={result.get('code')} msg={result.get('msg')}"
-                )
+            code = result.get("code")
+            if code not in (0, "0", None):
+                raise RuntimeError(_parse_guanmai_error(result))
             order_data = result.get("data") or {}
             actual_order_id = str(order_data.get("id") or order_data.get("order_id") or "") or None
 
@@ -191,6 +237,12 @@ class TaskService:
         from app.models.merchant import GroupBinding
         from app.api.webhook import notify_wechat_group
         from app.services.guanmai_client import get_guanmai_client
+        from app.services.order_validator import (
+            ValidationResult,
+            check_cutoff_time,
+            check_stock,
+            compute_default_receive_time,
+        )
 
         binding_result = await self.db.execute(
             select(GroupBinding).where(GroupBinding.wx_group_id == task.group_id)
@@ -211,6 +263,73 @@ class TaskService:
             if not client.is_configured:
                 task.status = TaskStatus.FAILED
                 task.error_message = "观麦 API 未配置 (GM_APPID / GM_SECRET)"
+                await self.db.flush()
+                await self.db.refresh(task)
+                return task
+
+            # ── Pre-validation: cutoff time + stock + default time ──
+            pre_check = ValidationResult()
+            pre_warnings: list[str] = []
+            try:
+                service_times = await client.list_service_times()
+                active_st = service_times[0] if service_times else None
+
+                if active_st:
+                    # 1) Cutoff time check
+                    cutoff = check_cutoff_time(active_st)
+                    pre_check.merge(cutoff)
+
+                    # 2) Default receive time if not specified
+                    if not receive_begin or not receive_end:
+                        default_begin, default_end = compute_default_receive_time(
+                            active_st, target_date=fallback_date,
+                        )
+                        receive_begin = receive_begin or default_begin
+                        receive_end = receive_end or default_end
+                        logger.info(
+                            "Using default receive time: %s ~ %s",
+                            receive_begin, receive_end,
+                        )
+
+                # 3) Stock pre-check (warning only)
+                default_customer = binding.gm_customer_id if binding else None
+                if default_customer:
+                    try:
+                        all_skus = await client.list_all_customer_skus(default_customer)
+                        sku_map = {str(s.get("sku_id", "")): s for s in all_skus}
+
+                        # Collect all products across all groups
+                        all_products: list[dict] = []
+                        date_groups = data.human_result.date_groups or []
+                        if date_groups:
+                            for g in date_groups:
+                                for item in g.items:
+                                    if item.sku_id:
+                                        all_products.append({
+                                            "sku_id": item.sku_id,
+                                            "count": item.quantity,
+                                        })
+                        else:
+                            for item in data.human_result.items:
+                                if item.sku_id:
+                                    all_products.append({
+                                        "sku_id": item.sku_id,
+                                        "count": item.quantity,
+                                    })
+
+                        if all_products:
+                            stock_result = check_stock(all_products, sku_map)
+                            pre_warnings.extend(stock_result.warnings)
+                    except Exception as e:
+                        logger.warning("Stock pre-check failed (non-fatal): %s", e)
+
+            except Exception as e:
+                logger.warning("Pre-validation failed (non-fatal): %s", e)
+
+            # Block submission if cutoff time error
+            if not pre_check.ok:
+                task.status = TaskStatus.REVIEWING
+                task.error_message = " | ".join(pre_check.errors)
                 await self.db.flush()
                 await self.db.refresh(task)
                 return task
@@ -272,7 +391,10 @@ class TaskService:
                         if not item.sku_id:
                             group_missing_skus.append(item.sku_name or "未命名商品")
                         else:
-                            products.append({"sku_id": item.sku_id, "count": item.quantity})
+                            p = {"sku_id": item.sku_id, "count": item.quantity}
+                            if item.note:
+                                p["spu_remark"] = item.note.strip()
+                            products.append(p)
 
                     if group_missing_skus:
                         missing_skus_info.append(
@@ -292,6 +414,7 @@ class TaskService:
                         target_date=group_date,
                         receive_begin=group_begin,
                         receive_end=group_end,
+                        remark=task.raw_text.strip() if task.raw_text else None,
                     )
                     if is_append:
                         append_count += 1
@@ -328,6 +451,31 @@ class TaskService:
                     submitted_count = len(order_map)
                     task.status = TaskStatus.REVIEWING
                     task.error_message = f"已提交 {submitted_count}/{len(date_groups)} 组"
+
+                # Append stock warnings if any
+                if pre_warnings:
+                    warning_text = "⚠ " + " | ".join(pre_warnings)
+                    task.error_message = (
+                        f"{task.error_message} — {warning_text}"
+                        if task.error_message
+                        else warning_text
+                    )
+
+                # Increment merchant quota_used
+                if order_map:
+                    items_submitted = sum(
+                        len(g.items)
+                        for _idx, g in groups_to_submit
+                        if f"{g.receive_date or fallback_date}/{(g.store_name or '默认').strip()}" in order_map
+                    )
+                    if items_submitted > 0:
+                        from app.models.merchant import Merchant
+                        merchant_result = await self.db.execute(
+                            select(Merchant).where(Merchant.id == self.merchant_id)
+                        )
+                        merchant = merchant_result.scalar_one_or_none()
+                        if merchant:
+                            merchant.quota_used = (merchant.quota_used or 0) + items_submitted
 
                 # Notify
                 submitted_in_this_call = [

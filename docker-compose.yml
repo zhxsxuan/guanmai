@@ -1,17 +1,47 @@
 services:
+  backend:
+    build: ./backend
+    container_name: guanmai-backend
+    ports:
+      - "8000:8000"
+    env_file:
+      - ./backend/.env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
+    container_name: guanmai-frontend
+    ports:
+      - "3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+
   postgres:
     image: postgres:16-alpine
     container_name: guanmai-postgres
     environment:
-      POSTGRES_USER: guanmai
-      POSTGRES_PASSWORD: guanmai_dev_2026
-      POSTGRES_DB: guanmai_order
+      POSTGRES_USER: ${POSTGRES_USER:-guanmai}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-guanmai_dev_2026}
+      POSTGRES_DB: ${POSTGRES_DB:-guanmai_order}
     ports:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U guanmai -d guanmai_order"]
+      test: [ "CMD-SHELL", "pg_isready -U guanmai -d guanmai_order" ]
       interval: 5s
       timeout: 3s
       retries: 5
@@ -24,7 +54,7 @@ services:
     volumes:
       - redisdata:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: [ "CMD", "redis-cli", "ping" ]
       interval: 5s
       timeout: 3s
       retries: 5

@@ -32,6 +32,7 @@ export interface ParsedDateGroup {
     receive_date: string | null;
     store_name: string;
     items: ParsedItem[];
+    unmatched_store?: boolean;
 }
 
 export interface AIParseResult {
@@ -44,6 +45,7 @@ export interface AIParseResult {
 }
 
 export interface HumanEditItem {
+    raw_name?: string;
     sku_id: string;
     sku_name: string;
     quantity: number;
@@ -61,6 +63,7 @@ export interface HumanDateGroup {
     receive_date: string | null;
     store_name: string;
     items: HumanEditItem[];
+    unmatched_store?: boolean;
 }
 
 export interface HumanEditResult {

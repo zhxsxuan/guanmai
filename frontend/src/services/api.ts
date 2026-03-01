@@ -22,6 +22,14 @@ import type {
     TokenResponse,
     UserInfo,
 } from '@/types/auth';
+import type {
+    TestAgentChatMessage,
+    TestAgentGroupOption,
+    TestAgentSendImageResponse,
+    TestAgentSendMessageRequest,
+    TestAgentSendMessageResponse,
+    TestAgentTaskItem,
+} from '@/types/test-agent';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8000/api/v1';
 
@@ -159,6 +167,13 @@ export async function fetchMe(): Promise<UserInfo> {
     return apiFetch<UserInfo>('/auth/me');
 }
 
+export async function gmSsoLogin(code: string): Promise<import('@/types/auth').GmSsoResponse> {
+    return apiFetch<import('@/types/auth').GmSsoResponse>('/auth/gm-sso', {
+        method: 'POST',
+        body: JSON.stringify({ code }),
+    });
+}
+
 // ── Dashboard API ────────────────────────────────────────────────────
 
 export interface DashboardStats {
@@ -170,6 +185,10 @@ export interface DashboardStats {
 
 export async function fetchStats(): Promise<DashboardStats> {
     return apiFetch<DashboardStats>('/tasks/stats');
+}
+
+export async function fetchQuota(): Promise<import('@/types/auth').QuotaInfo> {
+    return apiFetch<import('@/types/auth').QuotaInfo>('/merchant/quota');
 }
 
 // ── Task API ─────────────────────────────────────────────────────────
@@ -281,6 +300,190 @@ export async function createGroupBinding(data: GroupBindingCreateRequest): Promi
 
 export async function deleteGroupBinding(bindingId: string): Promise<void> {
     await apiFetch<void>(`/merchant/groups/${bindingId}`, {
+        method: 'DELETE',
+    });
+}
+
+// Test Agent API
+
+export async function fetchTestAgentGroups(): Promise<TestAgentGroupOption[]> {
+    return apiFetch<TestAgentGroupOption[]>('/test-agent/groups');
+}
+
+export async function fetchTestAgentChat(params: {
+    group_id: string;
+    user_id: string;
+    limit?: number;
+}): Promise<TestAgentChatMessage[]> {
+    const searchParams = new URLSearchParams({
+        group_id: params.group_id,
+        user_id: params.user_id,
+    });
+    if (params.limit) {
+        searchParams.set('limit', String(params.limit));
+    }
+    return apiFetch<TestAgentChatMessage[]>(`/test-agent/chat?${searchParams.toString()}`);
+}
+
+export async function fetchTestAgentTasks(params: {
+    group_id: string;
+    user_id: string;
+    limit?: number;
+}): Promise<TestAgentTaskItem[]> {
+    const searchParams = new URLSearchParams({
+        group_id: params.group_id,
+        user_id: params.user_id,
+    });
+    if (params.limit) {
+        searchParams.set('limit', String(params.limit));
+    }
+    return apiFetch<TestAgentTaskItem[]>(`/test-agent/tasks?${searchParams.toString()}`);
+}
+
+export async function sendTestAgentMessage(
+    data: TestAgentSendMessageRequest,
+): Promise<TestAgentSendMessageResponse> {
+    return apiFetch<TestAgentSendMessageResponse>('/test-agent/send', {
+        method: 'POST',
+        body: JSON.stringify(data),
+    });
+}
+
+export async function sendTestAgentImage(
+    groupId: string,
+    userId: string,
+    file: File,
+): Promise<TestAgentSendImageResponse> {
+    const formData = new FormData();
+    formData.append('image', file);
+    formData.append('group_id', groupId);
+    formData.append('user_id', userId);
+
+    const token = getToken();
+    const headers: Record<string, string> = {};
+    if (token) {
+        headers['Authorization'] = `Bearer ${token}`;
+    }
+
+    const res = await fetch(`${API_BASE}/test-agent/send-image`, {
+        method: 'POST',
+        headers,
+        body: formData,
+    });
+
+    if (res.status === 401) {
+        clearToken();
+        if (typeof window !== 'undefined') {
+            window.location.href = '/login';
+        }
+        throw new Error('认证已过期，请重新登录');
+    }
+
+    if (!res.ok) {
+        const errorBody: unknown = await res.json().catch(() => ({}));
+        const detail =
+            typeof errorBody === 'object' &&
+                errorBody !== null &&
+                'detail' in errorBody &&
+                typeof (errorBody as Record<string, unknown>).detail === 'string'
+                ? (errorBody as Record<string, string>).detail
+                : `HTTP ${res.status}`;
+        throw new Error(detail);
+    }
+
+    return res.json() as Promise<TestAgentSendImageResponse>;
+}
+
+// ── Prompt Template API ──────────────────────────────────────────────
+
+export interface PromptTemplateInfo {
+    id: string;
+    merchant_id: string;
+    group_binding_id: string | null;
+    name: string;
+    prompt_type: string;
+    content: string;
+    is_active: boolean;
+    created_at: string;
+    updated_at: string;
+    group_name: string | null;
+}
+
+export interface PromptTestResult {
+    result: Record<string, unknown>;
+    prompt_used: string;
+}
+
+export async function fetchPromptTemplates(): Promise<PromptTemplateInfo[]> {
+    return apiFetch<PromptTemplateInfo[]>('/prompts');
+}
+
+export async function createPromptTemplate(data: {
+    name: string;
+    prompt_type: string;
+    group_binding_id?: string | null;
+    content: string;
+    is_active: boolean;
+}): Promise<PromptTemplateInfo> {
+    return apiFetch<PromptTemplateInfo>('/prompts', {
+        method: 'POST',
+        body: JSON.stringify(data),
+    });
+}
+
+export async function updatePromptTemplate(id: string, data: {
+    name?: string;
+    content?: string;
+    group_binding_id?: string | null;
+    is_active?: boolean;
+}): Promise<PromptTemplateInfo> {
+    return apiFetch<PromptTemplateInfo>(`/prompts/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(data),
+    });
+}
+
+export async function deletePromptTemplate(id: string): Promise<void> {
+    return apiFetch<void>(`/prompts/${id}`, { method: 'DELETE' });
+}
+
+export async function testPrompt(data: {
+    prompt_content: string;
+    test_text: string;
+}): Promise<PromptTestResult> {
+    return apiFetch<PromptTestResult>('/prompts/test', {
+        method: 'POST',
+        body: JSON.stringify(data),
+    });
+}
+
+// ── Super Admin API ──────────────────────────────────────────────────
+
+export async function fetchAdminMerchants(): Promise<import('@/types/auth').AdminMerchantInfo[]> {
+    return apiFetch<import('@/types/auth').AdminMerchantInfo[]>('/admin/merchants');
+}
+
+export async function createAdminMerchant(
+    data: import('@/types/auth').AdminMerchantCreate,
+): Promise<import('@/types/auth').AdminMerchantInfo> {
+    return apiFetch<import('@/types/auth').AdminMerchantInfo>('/admin/merchants', {
+        method: 'POST',
+        body: JSON.stringify(data),
+    });
+}
+
+export async function updateAdminMerchant(
+    id: string,
+    data: import('@/types/auth').AdminMerchantUpdate,
+): Promise<import('@/types/auth').AdminMerchantInfo> {
+    return apiFetch<import('@/types/auth').AdminMerchantInfo>(`/admin/merchants/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(data),
+    });
+}
+
+export async function deleteAdminMerchant(id: string): Promise<void> {
+    await apiFetch<void>(`/admin/merchants/${id}`, {
         method: 'DELETE',
     });
 }

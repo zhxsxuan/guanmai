@@ -25,7 +25,7 @@ export function useAuth(): AuthContextValue {
     return useContext(AuthContext);
 }
 
-const PUBLIC_PATHS = ['/login', '/register'];
+const PUBLIC_PATHS = ['/login', '/register', '/sso'];
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
     const router = useRouter();

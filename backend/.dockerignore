@@ -1,0 +1,46 @@
+# Version control
+.git
+.gitignore
+
+# Python artifacts
+__pycache__
+*.py[cod]
+*.egg-info
+.eggs
+dist
+build
+.venv
+venv
+env
+
+# Environment files (secrets!)
+.env
+.env.*
+
+# IDE
+.vscode
+.idea
+
+# Test & Quality
+tests/
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+htmlcov
+
+# Docker
+Dockerfile
+.dockerignore
+
+# Temp / Debug output
+*.tmp
+*.bak
+*.log
+*.err
+*.txt
+*.db
+*.sqlite3
+
+# Static uploaded images (rebuilt at runtime)
+static/images/

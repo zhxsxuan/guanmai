@@ -163,3 +163,75 @@ async def build_context(
         logger.info("Built context: %d order habits for group %s", len(habits), group_id)
 
     return chat_str, habits_str
+
+
+# ── Active order queries ──────────────────────────────────────────────
+
+async def get_active_order(
+    db: AsyncSession,
+    group_id: str,
+    user_id: str,
+) -> OrderTask | None:
+    """Get the most recent REVIEWING order for a user in a group.
+
+    Only REVIEWING orders are considered "active" (modifiable).
+    """
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+    result = await db.execute(
+        select(OrderTask)
+        .where(
+            and_(
+                OrderTask.group_id == group_id,
+                OrderTask.user_id == user_id,
+                OrderTask.status == TaskStatus.REVIEWING,
+                OrderTask.created_at >= cutoff,
+            )
+        )
+        .order_by(OrderTask.created_at.desc())
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
+
+
+def format_active_order(task: OrderTask) -> str:
+    """Format an active order's items into readable text for the LLM system prompt."""
+    items_source = task.human_result_json or task.ai_result_json
+    if not items_source or not isinstance(items_source, dict):
+        return "（订单内容为空）"
+    items = items_source.get("items", [])
+    if not items:
+        return "（订单内容为空）"
+    lines = []
+    
+    date_groups = items_source.get("date_groups", [])
+    if date_groups and isinstance(date_groups, list) and len(date_groups) > 0:
+        for g in date_groups:
+            if not isinstance(g, dict): continue
+            rd = g.get("receive_date") or "未定日期"
+            sn = g.get("store_name") or "默认门店"
+            unmatched = g.get("unmatched_store", False)
+
+            if sn != "默认门店":
+                s_name = f"🏪 {sn}"
+                if unmatched:
+                    s_name = f"<font color=\"warning\">{s_name} (⚠️ 未匹配门店)</font>"
+            else:
+                s_name = sn
+                
+            lines.append(f"📦 [{rd} | {s_name}]")
+            for item in g.get("items", []):
+                raw = item.get("raw_name", "?")
+                qty = item.get("quantity", "?")
+                unit = item.get("unit") or ""
+                sku_name = item.get("suggest_sku_name") or "未匹配"
+                lines.append(f"  {raw} {qty}{unit} → {sku_name}")
+        return "\n".join(lines).strip()
+
+    # Fallback to loose items
+    for item in items:
+        raw = item.get("raw_name", "?")
+        qty = item.get("quantity", "?")
+        unit = item.get("unit") or ""
+        sku_name = item.get("suggest_sku_name") or "未匹配"
+        lines.append(f"  {raw} {qty}{unit} → {sku_name}")
+    return "\n".join(lines)

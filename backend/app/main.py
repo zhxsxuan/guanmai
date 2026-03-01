@@ -32,14 +32,19 @@ app.include_router(api_router)
 app.include_router(webhook_router, prefix="/api/v1")
 app.include_router(product_router, prefix="/api/v1")
 
+# Test agent router — only in debug mode
+if settings.debug:
+    from app.api.test_agent import router as test_agent_router
+
+    app.include_router(test_agent_router, prefix="/api/v1")
+
 # Optional temporal router
 try:
     from app.api.temporal import router as temporal_router
 
     app.include_router(temporal_router, prefix="/api/v1")
 except ImportError:
-    print("Temporal router not found, skipping registration.")
-
+    pass
 
 # Static files (for serving uploaded images, test images, etc.)
 _static_dir = os.path.join(os.path.dirname(__file__), "..", "static")

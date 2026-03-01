@@ -2,13 +2,15 @@
 
 from fastapi import APIRouter
 
-from app.api.auth import router as auth_router
-from app.api.merchant import router as merchant_router
-from app.api.tasks import router as tasks_router
-from app.api.sku_router import router as sku_router
+from app.api import auth, merchant, product_router, prompts, sku_router, tasks, test_agent, webhook, admin
 
 api_router = APIRouter(prefix="/api/v1")
-api_router.include_router(auth_router)
-api_router.include_router(merchant_router)
-api_router.include_router(tasks_router)
-api_router.include_router(sku_router)
+api_router.include_router(auth.router)
+api_router.include_router(merchant.router)
+api_router.include_router(prompts.router)
+api_router.include_router(sku_router.router)
+api_router.include_router(tasks.router)
+api_router.include_router(product_router.router)
+api_router.include_router(webhook.router)
+api_router.include_router(test_agent.router)
+api_router.include_router(admin.router)

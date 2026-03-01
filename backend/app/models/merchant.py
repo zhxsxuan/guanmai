@@ -4,7 +4,7 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Index, String, text
+from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Index, Integer, String, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -16,6 +16,7 @@ class UserRole(str, enum.Enum):
 
     ADMIN = "admin"
     OPERATOR = "operator"
+    SUPER_ADMIN = "super_admin"
 
 
 class Merchant(Base):
@@ -33,8 +34,19 @@ class Merchant(Base):
     gm_station_id: Mapped[str | None] = mapped_column(
         String(100), nullable=True, comment="观麦站点 ID"
     )
+    gm_group_id: Mapped[str | None] = mapped_column(
+        String(100), nullable=True, unique=True, comment="观麦 group_id (partner_id)，SSO 关联键"
+    )
     gm_api_token: Mapped[str | None] = mapped_column(
         String(500), nullable=True, comment="观麦 API Token"
+    )
+    quota_used: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0"),
+        comment="AI 订单已使用条目数",
+    )
+    total_quota: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1000, server_default=text("1000"),
+        comment="AI 订单总额度",
     )
     is_active: Mapped[bool] = mapped_column(
         Boolean,

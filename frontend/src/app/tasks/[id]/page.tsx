@@ -8,6 +8,7 @@ import {
     Button,
     Card,
     Col,
+    DatePicker,
     Descriptions,
     Divider,
     Empty,
@@ -17,19 +18,20 @@ import {
     InputNumber,
     Popconfirm,
     Row,
+    Select,
     Space,
     Spin,
-    Table,
     Tag,
+    Tooltip,
     Typography,
 } from 'antd';
-import { ArrowLeftOutlined, CheckOutlined, DeleteOutlined, PlusOutlined, CalendarOutlined, WarningOutlined } from '@ant-design/icons';
-import type { ColumnsType } from 'antd/es/table';
+import { ArrowLeftOutlined, CheckOutlined, DeleteOutlined, PlusOutlined, CalendarOutlined, EditOutlined, ShopOutlined, WarningOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 
 import type { HumanEditItem, HumanDateGroup, OrderTask, ParsedItem, ParsedDateGroup } from '@/types';
 import { TaskStatus } from '@/types';
-import { confirmTask, fetchTask, updateTask } from '@/services/api';
+import type { GroupBindingInfo } from '@/types/auth';
+import { confirmTask, fetchTask, updateTask, fetchGroupBindings } from '@/services/api';
 import { ManualSkuDialog } from '../components/ManualSkuDialog';
 
 const { Title, Text } = Typography;
@@ -84,6 +86,7 @@ function rebuildFromDateGroups(groups: ParsedDateGroup[]): string {
 
 function mapParsedToHumanItem(item: ParsedItem): HumanEditItem {
     return {
+        raw_name: item.raw_name,
         sku_id: item.suggest_sku_id ?? '',
         sku_name: item.suggest_sku_name ?? item.raw_name,
         quantity: item.quantity ?? 0,
@@ -94,10 +97,13 @@ function mapParsedToHumanItem(item: ParsedItem): HumanEditItem {
 }
 
 function parsedGroupToHumanGroup(g: ParsedDateGroup): HumanDateGroup {
+    // Propagate store_warning from any item to group-level unmatched_store
+    const hasStoreWarning = g.unmatched_store || g.items.some((item: ParsedItem & { store_warning?: boolean }) => item.store_warning);
     return {
         receive_date: g.receive_date,
         store_name: g.store_name,
         items: g.items.map(mapParsedToHumanItem),
+        unmatched_store: hasStoreWarning || undefined,
     };
 }
 
@@ -118,6 +124,7 @@ export default function TaskDetailPage() {
 
     const [skuDialogOpen, setSkuDialogOpen] = useState(false);
     const [activeSkuName, setActiveSkuName] = useState('');
+    const [storeOptions, setStoreOptions] = useState<string[]>([]);
 
     const isEditable = task?.status === TaskStatus.PENDING || task?.status === TaskStatus.REVIEWING;
 
@@ -173,6 +180,30 @@ export default function TaskDetailPage() {
         void loadTask();
     }, [loadTask]);
 
+    // Fetch store options from group binding
+    useEffect(() => {
+        if (!task?.group_id) return;
+        fetchGroupBindings()
+            .then((bindings: GroupBindingInfo[]) => {
+                const binding = bindings.find(b => b.wx_group_id === task.group_id);
+                if (binding?.store_mappings) {
+                    const stores = Object.keys(binding.store_mappings);
+                    setStoreOptions(stores);
+                    // Auto-replace '默认' with the first real store name
+                    if (stores.length > 0) {
+                        setEditGroups(prev => {
+                            if (!prev) return prev;
+                            const defaultStore = stores[0];
+                            return prev.map(g =>
+                                g.store_name === '默认' ? { ...g, store_name: defaultStore } : g
+                            );
+                        });
+                    }
+                }
+            })
+            .catch(() => { /* ignore */ });
+    }, [task?.group_id]);
+
     // Check if a specific group has been submitted already
     const isGroupSubmitted = useCallback((group: HumanDateGroup): boolean => {
         const orderMap = task?.openapi_order_id;
@@ -182,6 +213,13 @@ export default function TaskDetailPage() {
     }, [task]);
 
     // ── Group editing ────────────────────────────────────
+    const updateGroupField = (groupIdx: number, field: 'receive_date' | 'store_name', value: string | null) => {
+        setEditGroups(prev => {
+            if (!prev) return prev;
+            return prev.map((g, gi) => (gi === groupIdx ? { ...g, [field]: value } : g));
+        });
+    };
+
     const updateGroupItem = (groupIdx: number, itemIdx: number, field: keyof HumanEditItem, value: string | number | null) => {
         setEditGroups(prev => {
             if (!prev) return prev;
@@ -320,47 +358,13 @@ export default function TaskDetailPage() {
 
     const statusConfig = STATUS_TAG_CONFIG[task.status];
 
-    // ── Render: AI detail columns (shared) ──────────────────
-    const aiDetailColumns: ColumnsType<ParsedItem> = [
-        { title: '识别原名', dataIndex: 'raw_name', key: 'raw_name', width: 150 },
-        {
-            title: '数量',
-            key: 'quantity',
-            width: 100,
-            render: (_: unknown, row) => `${row.quantity ?? '-'}${row.unit ?? ''}`,
-        },
-        {
-            title: '推荐SKU',
-            key: 'suggest_sku_name',
-            width: 180,
-            render: (_: unknown, row) => row.suggest_sku_name ?? '-',
-        },
-        {
-            title: '置信度',
-            key: 'confidence',
-            width: 120,
-            render: (_: unknown, row) => {
-                if (!row.suggest_sku_id) {
-                    return (
-                        <Tag color='red' icon={<WarningOutlined />}>
-                            未匹配
-                        </Tag>
-                    );
-                }
-                return (
-                    <Tag color={confidenceColor(row.confidence)}>
-                        {Math.round((row.confidence ?? 0) * 100)}%
-                    </Tag>
-                );
-            },
-        },
-        {
-            title: '单价',
-            key: 'unit_price',
-            width: 100,
-            render: (_: unknown, row) => formatPrice(row.unit_price),
-        },
-    ];
+    // ── Lookup AI confidence for an item ──────────────────────
+    const getAiConfidence = (groupIdx: number, itemIdx: number): number | null => {
+        const aiGroups = task.ai_result_json?.date_groups;
+        if (!aiGroups || !aiGroups[groupIdx]) return null;
+        const aiItem = aiGroups[groupIdx].items?.[itemIdx];
+        return aiItem?.confidence ?? null;
+    };
 
     // ── Helper: group order ID lookup ───────────────────────
     const getGroupOrderId = (group: HumanDateGroup): string | null => {
@@ -379,16 +383,58 @@ export default function TaskDetailPage() {
             <Card
                 key={`group-${groupIdx}`}
                 size='small'
-                style={{ marginBottom: 16 }}
                 title={
-                    <Space>
+                    <Space wrap size='small' style={{ width: '100%' }}>
                         <CalendarOutlined />
-                        <span>{group.receive_date ?? '未指定日期'}</span>
-                        <Tag>{group.store_name || '默认'}</Tag>
+                        {isEditable && !submitted ? (
+                            <DatePicker
+                                size='small'
+                                value={group.receive_date ? dayjs(group.receive_date) : null}
+                                onChange={(d) => updateGroupField(groupIdx, 'receive_date', d ? d.format('YYYY-MM-DD') : null)}
+                                placeholder='选择日期'
+                                allowClear
+                                style={{ width: 130 }}
+                            />
+                        ) : (
+                            <span>{group.receive_date ?? '未指定日期'}</span>
+                        )}
+                        <ShopOutlined />
+                        {isEditable && !submitted ? (
+                            <Tooltip title={group.unmatched_store ? '该门店未在系统中找到，请重新选择' : undefined}>
+                                <Select
+                                    size='small'
+                                    value={group.store_name}
+                                    onChange={(v) => updateGroupField(groupIdx, 'store_name', v)}
+                                    style={{ minWidth: 140 }}
+                                    status={group.unmatched_store ? 'error' : undefined}
+                                    showSearch
+                                    placeholder='选择门店'
+                                    options={[
+                                        ...storeOptions.map(s => ({ label: s, value: s })),
+                                        // If current store is not in options, show it as a warning option
+                                        ...(!storeOptions.includes(group.store_name) && group.store_name
+                                            ? [{ label: `⚠ ${group.store_name} (未找到)`, value: group.store_name }]
+                                            : []),
+                                    ]}
+                                />
+                            </Tooltip>
+                        ) : (
+                            group.unmatched_store ? (
+                                <Tag color='error' icon={<WarningOutlined />}>
+                                    {group.store_name} (未绑定)
+                                </Tag>
+                            ) : (
+                                <Tag>{group.store_name}</Tag>
+                            )
+                        )}
                         <Text type='secondary'>({group.items.length} 项)</Text>
                         {submitted && <Badge status='success' text={`已提交: ${orderId ?? ''}`} />}
                     </Space>
                 }
+                style={{
+                    marginBottom: 16,
+                    border: group.unmatched_store ? '1px solid #ff4d4f' : undefined
+                }}
                 extra={
                     !submitted && isEditable ? (
                         <Space>
@@ -427,70 +473,111 @@ export default function TaskDetailPage() {
                                 <div
                                     key={idx}
                                     style={{
-                                        display: 'flex',
-                                        gap: 8,
-                                        padding: 8,
+                                        padding: 10,
                                         background: submitted ? '#f6ffed' : unmatched ? '#fff1f0' : '#fafafa',
                                         borderRadius: 8,
-                                        alignItems: 'flex-end',
                                         opacity: submitted ? 0.7 : 1,
-                                        border: unmatched ? '1px solid #ffa39e' : 'none',
+                                        border: unmatched ? '1px solid #ffa39e' : '1px solid #f0f0f0',
                                     }}
                                 >
-                                    <Form.Item label={<>{unmatched && <WarningOutlined style={{ color: '#ff4d4f', marginRight: 4 }} />}SKU ID</>} style={{ flex: 1, marginBottom: 0 }}>
-                                        <Input
-                                            value={item.sku_id}
-                                            onChange={(e) => updateGroupItem(groupIdx, idx, 'sku_id', e.target.value)}
-                                            disabled={!isEditable || submitted}
-                                            size='small'
-                                            status={unmatched ? 'error' : undefined}
-                                        />
-                                    </Form.Item>
-                                    <Form.Item label='商品名' style={{ flex: 2, marginBottom: 0 }}>
-                                        <Input
-                                            value={item.sku_name}
-                                            onChange={(e) => updateGroupItem(groupIdx, idx, 'sku_name', e.target.value)}
-                                            disabled={!isEditable || submitted}
-                                            size='small'
-                                        />
-                                    </Form.Item>
-                                    <Form.Item label='数量' style={{ width: 100, marginBottom: 0 }}>
-                                        <InputNumber
-                                            min={0.01}
-                                            value={item.quantity}
-                                            style={{ width: '100%' }}
-                                            onChange={(v) => updateGroupItem(groupIdx, idx, 'quantity', Number(v ?? 0))}
-                                            disabled={!isEditable || submitted}
-                                            size='small'
-                                        />
-                                    </Form.Item>
-                                    <Form.Item label='单位' style={{ width: 80, marginBottom: 0 }}>
-                                        <Input
-                                            value={item.unit}
-                                            onChange={(e) => updateGroupItem(groupIdx, idx, 'unit', e.target.value)}
-                                            disabled={!isEditable || submitted}
-                                            size='small'
-                                        />
-                                    </Form.Item>
-                                    <Form.Item label='单价' style={{ width: 100, marginBottom: 0 }}>
-                                        <InputNumber
-                                            min={0}
-                                            step={0.01}
-                                            value={item.unit_price}
-                                            style={{ width: '100%' }}
-                                            onChange={(v) => updateGroupItem(groupIdx, idx, 'unit_price', v)}
-                                            disabled={!isEditable || submitted}
-                                            size='small'
-                                        />
-                                    </Form.Item>
-                                    {isEditable && !submitted ? (
-                                        <Button
-                                            danger
-                                            size='small'
-                                            icon={<DeleteOutlined />}
-                                            onClick={() => removeGroupItem(groupIdx, idx)}
-                                        />
-                                    ) : null}
+                                    {/* Row 1: 序号 + 原始名 → 匹配商品名 + 置信度 + 操作 */}
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                                        <Tag color='default' style={{ fontWeight: 700, margin: 0 }}>{idx + 1}</Tag>
+                                        {item.raw_name && (
+                                            <Text style={{ fontSize: 13 }}>
+                                                <Text type='secondary'>{item.raw_name}</Text>
+                                                {item.raw_name !== item.sku_name && (
+                                                    <> → <Text strong>{item.sku_name || '未匹配'}</Text></>
+                                                )}
+                                            </Text>
+                                        )}
+                                        {!item.raw_name && <Text strong>{item.sku_name || '未匹配'}</Text>}
+                                        {(() => {
+                                            const conf = getAiConfidence(groupIdx, idx);
+                                            if (conf == null) return null;
+                                            return <Tag color={confidenceColor(conf)}>{Math.round(conf * 100)}%</Tag>;
+                                        })()}
+                                        <div style={{ flex: 1 }} />
+                                        {isEditable && unmatched && !submitted ? (
+                                            <Button
+                                                size='small'
+                                                type='dashed'
+                                                icon={<ThunderboltOutlined />}
+                                                onClick={() => {
+                                                    setActiveSkuName(item.sku_name || '');
+                                                    setSkuDialogOpen(true);
+                                                }}
+                                            >
+                                                快捷建品
+                                            </Button>
+                                        ) : null}
+                                        {isEditable && !submitted ? (
+                                            <Button
+                                                danger
+                                                size='small'
+                                                icon={<DeleteOutlined />}
+                                                onClick={() => removeGroupItem(groupIdx, idx)}
+                                            />
+                                        ) : null}
+                                    </div>
+                                    {/* Row 2: 可编辑字段 */}
+                                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                                        <Form.Item label={<>{unmatched && <WarningOutlined style={{ color: '#ff4d4f', marginRight: 4 }} />}SKU ID</>} style={{ flex: 2, minWidth: 140, marginBottom: 0 }}>
+                                            <Input
+                                                value={item.sku_id}
+                                                onChange={(e) => updateGroupItem(groupIdx, idx, 'sku_id', e.target.value)}
+                                                disabled={!isEditable || submitted}
+                                                size='small'
+                                                status={unmatched ? 'error' : undefined}
+                                            />
+                                        </Form.Item>
+                                        <Form.Item label='商品名' style={{ flex: 3, minWidth: 160, marginBottom: 0 }}>
+                                            <Input
+                                                value={item.sku_name}
+                                                onChange={(e) => updateGroupItem(groupIdx, idx, 'sku_name', e.target.value)}
+                                                disabled={!isEditable || submitted}
+                                                size='small'
+                                            />
+                                        </Form.Item>
+                                        <Form.Item label='数量' style={{ width: 90, marginBottom: 0 }}>
+                                            <InputNumber
+                                                min={0.01}
+                                                value={item.quantity}
+                                                style={{ width: '100%' }}
+                                                onChange={(v) => updateGroupItem(groupIdx, idx, 'quantity', Number(v ?? 0))}
+                                                disabled={!isEditable || submitted}
+                                                size='small'
+                                            />
+                                        </Form.Item>
+                                        <Form.Item label='单位' style={{ width: 70, marginBottom: 0 }}>
+                                            <Input
+                                                value={item.unit}
+                                                onChange={(e) => updateGroupItem(groupIdx, idx, 'unit', e.target.value)}
+                                                disabled={!isEditable || submitted}
+                                                size='small'
+                                            />
+                                        </Form.Item>
+                                        <Form.Item label='单价' style={{ width: 90, marginBottom: 0 }}>
+                                            <InputNumber
+                                                min={0}
+                                                step={0.01}
+                                                value={item.unit_price}
+                                                style={{ width: '100%' }}
+                                                onChange={(v) => updateGroupItem(groupIdx, idx, 'unit_price', v)}
+                                                disabled={!isEditable || submitted}
+                                                size='small'
+                                            />
+                                        </Form.Item>
+                                        <Form.Item label='备注' style={{ flex: 1, minWidth: 100, marginBottom: 0 }}>
+                                            <Input
+                                                value={item.note || ''}
+                                                onChange={(e) => updateGroupItem(groupIdx, idx, 'note', e.target.value || null)}
+                                                disabled={!isEditable || submitted}
+                                                size='small'
+                                                placeholder='无'
+                                            />
+                                        </Form.Item>
+                                    </div>
                                 </div>
                             );
                         })}
@@ -522,6 +609,15 @@ export default function TaskDetailPage() {
                 </Space>
                 {isEditable ? (
                     <Space>
+                        <Button
+                            icon={<PlusOutlined />}
+                            onClick={() => {
+                                setActiveSkuName('');
+                                setSkuDialogOpen(true);
+                            }}
+                        >
+                            新增系统商品
+                        </Button>
                         <Button loading={submitting === 'all'} onClick={() => void handleSave()}>保存</Button>
                         {editGroups?.length ? (
                             <Popconfirm
@@ -605,32 +701,7 @@ export default function TaskDetailPage() {
                             </div>
                             {editGroups.map((group, idx) => renderGroupCard(group, idx))}
 
-                            {/* AI detail per group */}
-                            {task.ai_result_json?.date_groups?.length ? (
-                                <>
-                                    <Divider />
-                                    <Text strong>AI 识别详情</Text>
-                                    <div style={{ marginTop: 12, display: 'grid', gap: 12 }}>
-                                        {task.ai_result_json.date_groups.map((g, i) => (
-                                            <Card
-                                                key={`ai-${i}`}
-                                                type='inner'
-                                                size='small'
-                                                title={`${g.receive_date ?? '未知日期'} · ${g.store_name}`}
-                                            >
-                                                <Table<ParsedItem>
-                                                    rowKey={(r, idx2) => `ai-${i}-${r.raw_name}-${idx2}`}
-                                                    columns={aiDetailColumns}
-                                                    dataSource={g.items}
-                                                    pagination={false}
-                                                    size='small'
-                                                    scroll={{ x: 700 }}
-                                                />
-                                            </Card>
-                                        ))}
-                                    </div>
-                                </>
-                            ) : null}
+
                         </div>
                     ) : (
                         /* ── Legacy single-store items ──────────────────── */
@@ -681,6 +752,14 @@ export default function TaskDetailPage() {
                                                     border: unmatched ? '1px solid #ffa39e' : 'none',
                                                 }}
                                             >
+                                                <div style={{ width: 28, textAlign: 'center', fontWeight: 600, color: '#999', flexShrink: 0, paddingBottom: 4 }}>
+                                                    {idx + 1}
+                                                </div>
+                                                {item.raw_name && item.raw_name !== item.sku_name && (
+                                                    <Form.Item label='原始名' style={{ flex: 1, marginBottom: 0 }}>
+                                                        <Text type='secondary' style={{ fontSize: 12, lineHeight: '32px' }}>{item.raw_name}</Text>
+                                                    </Form.Item>
+                                                )}
                                                 <Form.Item label={<>{unmatched && <WarningOutlined style={{ color: '#ff4d4f', marginRight: 4 }} />}SKU ID</>} style={{ flex: 1, marginBottom: 0 }}>
                                                     <Input
                                                         value={item.sku_id}
@@ -722,6 +801,18 @@ export default function TaskDetailPage() {
                                                         disabled={!isEditable}
                                                     />
                                                 </Form.Item>
+                                                {isEditable && unmatched ? (
+                                                    <Button
+                                                        type='dashed'
+                                                        icon={<ThunderboltOutlined />}
+                                                        onClick={() => {
+                                                            setActiveSkuName(item.sku_name || '');
+                                                            setSkuDialogOpen(true);
+                                                        }}
+                                                    >
+                                                        快捷建品
+                                                    </Button>
+                                                ) : null}
                                                 {isEditable ? (
                                                     <Button
                                                         danger
@@ -739,33 +830,15 @@ export default function TaskDetailPage() {
                 </Col>
             </Row>
 
-            {task.status === TaskStatus.PENDING_MANUAL_SKU ? (
-                <ManualSkuDialog
-                    open={skuDialogOpen}
-                    onClose={() => setSkuDialogOpen(false)}
-                    onSuccess={() => {
-                        void loadTask();
-                    }}
-                    initialSkuName={activeSkuName}
-                    taskId={taskId}
-                />
-            ) : null}
-
-            {task.status === TaskStatus.PENDING_MANUAL_SKU ? (
-                <div style={{ marginTop: 16 }}>
-                    <Button
-                        type='primary'
-                        danger
-                        onClick={() => {
-                            const missing = editItems.find((i) => !i.sku_id);
-                            setActiveSkuName(missing?.sku_name ?? '');
-                            setSkuDialogOpen(true);
-                        }}
-                    >
-                        去建品
-                    </Button>
-                </div>
-            ) : null}
+            <ManualSkuDialog
+                open={skuDialogOpen}
+                onClose={() => setSkuDialogOpen(false)}
+                onSuccess={() => {
+                    void loadTask();
+                }}
+                initialSkuName={activeSkuName}
+                taskId={taskId}
+            />
         </div>
     );
 }

@@ -173,6 +173,14 @@ class GuanmaiClient:
         result = await self._get("/product/station_service_time/list/1.0")
         return result.get("data", [])
 
+    async def get_receive_times(self, time_config_id: str) -> list[dict]:
+        """Fetch selectable receive time slots for a time config."""
+        result = await self._get(
+            "/product/receive_time/get/1.0",
+            params={"time_config_id": time_config_id},
+        )
+        return result.get("data", [])
+
     # ── Customer endpoints ───────────────────────────────────────────
 
     async def list_customers(self) -> list[dict]:
@@ -196,6 +204,7 @@ class GuanmaiClient:
         time_config_id: str | None = None,
         receive_begin_time: str | None = None,
         receive_end_time: str | None = None,
+        remark: str | None = None,
     ) -> dict:
         """Create order in Guanmai system.
 
@@ -220,6 +229,8 @@ class GuanmaiClient:
             payload["receive_begin_time"] = receive_begin_time
         if receive_end_time:
             payload["receive_end_time"] = receive_end_time
+        if remark:
+            payload["remark"] = remark
         result = await self._post("/order/create/1.0", payload)
         return result
 

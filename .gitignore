@@ -40,13 +40,20 @@ htmlcov/
 .mypy_cache/
 .ruff_cache/
 
-# Temp
+# Temp & Debug output
 *.tmp
 *.bak
+*.log
+*.err
+*.db
+*.sqlite3
 prd_content.txt
 tech_spec_content.txt
+tech_spec_extract.txt
 
 # Static files (generated)
 backend/static/images/
 
+# Operator (deployed separately)
 operator/
+保存的文件

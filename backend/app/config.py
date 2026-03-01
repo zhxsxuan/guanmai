@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     debug: bool = False
 
     # Database
-    database_url: str = "postgresql+asyncpg://guanmai:guanmai_dev_2026@localhost:5432/guanmai_order"
+    database_url: str = ""
 
     # Redis
     redis_url: str = "redis://localhost:6379/0"
@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
 
     # JWT
-    jwt_secret_key: str = "dev-secret-key-change-in-production"
+    jwt_secret_key: str = ""
     jwt_expire_minutes: int = 1440  # 24 hours
 
     # LLM (OpenAI-compatible API — for text parsing)
@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     gm_appid: str = ""
     gm_secret: str = ""
 
+    # Guanmai Account SSO
+    gm_account_api_url: str = "https://station.guanmai.cn"
+
     # Operator (wxbot) — for sending messages back to WeChat groups
     operator_url: str = "http://127.0.0.1:8765"  # operator HTTP API base URL
 
@@ -58,3 +61,20 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+
+def _validate_settings() -> None:
+    """Validate that required settings are configured."""
+    missing: list[str] = []
+    if not settings.database_url:
+        missing.append("DATABASE_URL")
+    if not settings.jwt_secret_key:
+        missing.append("JWT_SECRET_KEY")
+    if missing:
+        raise RuntimeError(
+            f"Missing required environment variables: {', '.join(missing)}. "
+            "Please set them in the .env file or environment."
+        )
+
+
+_validate_settings()

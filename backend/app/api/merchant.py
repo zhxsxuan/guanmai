@@ -8,16 +8,32 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
 from app.database import get_db
-from app.models.merchant import GroupBinding, User, UserRole
+from app.models.merchant import GroupBinding, Merchant, User, UserRole
 from app.schemas.auth import (
     GroupBindingCreateRequest,
     GroupBindingResponse,
     OperatorCreateRequest,
     OperatorResponse,
+    QuotaInfo,
 )
 from app.services.auth_service import AuthService
 
 router = APIRouter(prefix="/merchant", tags=["Merchant"])
+
+
+@router.get("/quota", response_model=QuotaInfo)
+async def get_quota(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> QuotaInfo:
+    """Get current merchant's AI order usage quota."""
+    result = await db.execute(
+        select(Merchant).where(Merchant.id == current_user.merchant_id)
+    )
+    merchant = result.scalar_one_or_none()
+    if merchant is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="商户不存在")
+    return QuotaInfo(used=merchant.quota_used or 0)
 
 
 def _require_admin(user: User) -> None:

@@ -62,3 +62,46 @@ export interface GroupBindingInfo {
     store_mappings?: Record<string, string>;
     created_at: string;
 }
+
+// ── SSO types ────────────────────────────────────────────────────────
+
+export interface QuotaInfo {
+    used: number;
+    total: number;
+}
+
+
+export interface AdminMerchantInfo {
+    id: string;
+    name: string;
+    gm_station_id?: string;
+    gm_group_id?: string;
+    quota_used: number;
+    total_quota: number;
+    is_active: boolean;
+    created_at: string;
+}
+
+
+export interface AdminMerchantCreate {
+    name: string;
+    gm_station_id?: string;
+    gm_group_id?: string;
+    total_quota: number;
+}
+
+
+export interface AdminMerchantUpdate {
+    name?: string;
+    gm_station_id?: string;
+    total_quota?: number;
+    is_active?: boolean;
+}
+
+export interface GmSsoResponse {
+    access_token: string;
+    token_type: string;
+    user: UserInfo;
+    quota: QuotaInfo;
+}
+

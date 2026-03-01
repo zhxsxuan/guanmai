@@ -1,0 +1,99 @@
+"""Super Admin API: manage all merchants and global settings."""
+
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import get_super_admin
+from app.database import get_db
+from app.models.merchant import Merchant, User
+from app.schemas.auth import (
+    AdminMerchantCreate,
+    AdminMerchantRead,
+    AdminMerchantUpdate,
+)
+
+router = APIRouter(prefix="/admin", tags=["Super Admin"])
+
+
+@router.get("/merchants", response_model=list[AdminMerchantRead])
+async def list_merchants(
+    db: AsyncSession = Depends(get_db),
+    _admin: User = Depends(get_super_admin),
+) -> list[AdminMerchantRead]:
+    """List all merchants in the system."""
+    result = await db.execute(select(Merchant).order_by(Merchant.created_at.desc()))
+    return result.scalars().all()
+
+
+@router.post("/merchants", response_model=AdminMerchantRead, status_code=status.HTTP_201_CREATED)
+async def create_merchant(
+    data: AdminMerchantCreate,
+    db: AsyncSession = Depends(get_db),
+    _admin: User = Depends(get_super_admin),
+) -> AdminMerchantRead:
+    """Create a new merchant entry."""
+    # Check if gm_group_id is already taken if provided
+    if data.gm_group_id:
+        existing = await db.execute(
+            select(Merchant).where(Merchant.gm_group_id == data.gm_group_id)
+        )
+        if existing.scalar_one_or_none():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"观麦 Group ID {data.gm_group_id} 已存在",
+            )
+
+    merchant = Merchant(
+        name=data.name,
+        gm_station_id=data.gm_station_id,
+        gm_group_id=data.gm_group_id,
+        total_quota=data.total_quota,
+    )
+    db.add(merchant)
+    await db.commit()
+    await db.refresh(merchant)
+    return merchant
+
+
+@router.patch("/merchants/{merchant_id}", response_model=AdminMerchantRead)
+async def update_merchant(
+    merchant_id: UUID,
+    data: AdminMerchantUpdate,
+    db: AsyncSession = Depends(get_db),
+    _admin: User = Depends(get_super_admin),
+) -> AdminMerchantRead:
+    """Update merchant details (quota, status, etc.)."""
+    merchant = await db.get(Merchant, merchant_id)
+    if not merchant:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="商户不存在")
+
+    if data.name is not None:
+        merchant.name = data.name
+    if data.gm_station_id is not None:
+        merchant.gm_station_id = data.gm_station_id
+    if data.total_quota is not None:
+        merchant.total_quota = data.total_quota
+    if data.is_active is not None:
+        merchant.is_active = data.is_active
+
+    await db.commit()
+    await db.refresh(merchant)
+    return merchant
+
+
+@router.delete("/merchants/{merchant_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_merchant(
+    merchant_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    _admin: User = Depends(get_super_admin),
+) -> None:
+    """Delete a merchant. Note: cascading delete for users/bindings is handled by DB."""
+    merchant = await db.get(Merchant, merchant_id)
+    if not merchant:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="商户不存在")
+
+    await db.delete(merchant)
+    await db.commit()

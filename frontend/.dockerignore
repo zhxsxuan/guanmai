@@ -1,0 +1,28 @@
+# Version control
+.git
+.gitignore
+
+# Dependencies (reinstalled in Docker)
+node_modules
+
+# Build output (rebuilt in Docker)
+.next
+out
+build
+
+# Environment files
+.env*
+
+# IDE
+.vscode
+.idea
+
+# Docker
+Dockerfile
+.dockerignore
+
+# Misc
+*.md
+*.log
+.vercel
+coverage

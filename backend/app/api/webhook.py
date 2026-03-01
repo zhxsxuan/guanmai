@@ -26,7 +26,6 @@ from app.schemas.webhook import (
     WebhookMessage,
     WebhookResponse,
 )
-from app.services.ai_service import classify_intent, IntentResult, parse_order_task
 
 logger = logging.getLogger(__name__)
 
@@ -211,6 +210,7 @@ async def receive_message(
         )
 
     # ── 5. Fire-and-forget async AI parsing ───────────────────────────
+    from app.services.ai_service import parse_order_task
     asyncio.create_task(parse_order_task(task_id_str))
 
     return WebhookResponse(
@@ -252,30 +252,21 @@ async def receive_subscription_message(
     logger.info("Subscription webhook: group='%s' user='%s' type='%s'",
                 group_id, user_id, data.message_type)
 
-    # ── 1.5. Save user message + intent classification for text ─────────
+    # ── 1.5. Save user message + route through agent for text ─────────
     if data.message_type == "text":
         content = _normalize_text(data.content)
         if not content:
             return WebhookResponse(status="skipped", task_id="", message="空消息")
 
         # Save user message to chat history
-        from app.services.context_service import save_message, get_recent_chat, format_chat_history
+        from app.services.context_service import save_message
         await save_message(db, group_id, user_id, "user", content)
 
-        # Build chat context for intent classification
-        chat_history = await get_recent_chat(db, group_id, user_id, limit=10)
-        # Exclude the message we just saved (it's the last one)
-        chat_ctx = format_chat_history(chat_history[:-1]) if len(chat_history) > 1 else None
+        # Route through agent (function calling)
+        from app.services.agent_service import agent_handle_message
+        reply = await agent_handle_message(db, group_id, user_id, content)
 
-        intent, reason = await classify_intent(content=content, chat_context=chat_ctx)
-        logger.info("Intent classification: %s (reason: %s) for text: '%s'",
-                    intent.value, reason, content[:60])
-
-        if intent == IntentResult.NOT_ORDER:
-            return WebhookResponse(status="skipped", task_id="", message="非订单消息，已忽略")
-
-        if intent == IntentResult.UNCERTAIN:
-            reply = "您好，请问这条消息是要下单吗？如需下单请直接发送商品名称和数量。"
+        if reply:
             asyncio.create_task(
                 notify_wechat_group(
                     session=group_id,
@@ -283,30 +274,33 @@ async def receive_subscription_message(
                     at=[user_id] if user_id and user_id != "unknown" else None,
                 )
             )
-            await save_message(db, group_id, user_id, "assistant", reply)
-            return WebhookResponse(status="skipped", task_id="", message="意图不确定，已发确认消息")
 
-        # intent == ORDER → continue to create task (parse_order_task will send detailed reply)
+        return WebhookResponse(
+            status="accepted",
+            task_id="",
+            message="消息已通过 Agent 处理",
+        )
+
     elif data.message_type == "image":
         # Save image receipt to chat history
         from app.services.context_service import save_message
         await save_message(db, group_id, user_id, "user", "[图片消息]")
 
-    # ── 2. Idempotency ────────────────────────────────────────────────
-    # Use timestamp + session + sender as unique key
-    idempotency_key = f"sub:{data.timestamp}:{data.session}:{data.sender}:{data.content[:50]}"
-    event_uuid = _deterministic_uuid(idempotency_key)
+    # ── Below: image message flow ─────────────────────────────────────
 
-    existing = await db.execute(
-        select(OrderTask).where(OrderTask.source_event_id == event_uuid)
-    )
-    existing_task = existing.scalar_one_or_none()
-    if existing_task is not None:
-        return WebhookResponse(
-            status="duplicate",
-            task_id=str(existing_task.id),
-            message="消息已处理过（幂等返回）",
-        )
+    if data.message_type != "image":
+        return WebhookResponse(status="skipped", task_id="", message="未知消息类型")
+
+    # ── 2. Decode image ───────────────────────────────────────────────
+    if not data.image_base64:
+        logger.warning("Image message without base64 data, skipping")
+        return WebhookResponse(status="skipped", task_id="", message="图片消息缺少 base64 数据")
+
+    try:
+        img_bytes = base64.b64decode(data.image_base64)
+    except Exception as e:
+        logger.error("Failed to decode image: %s", e)
+        return WebhookResponse(status="error", task_id="", message=f"图片解码失败: {e}")
 
     # ── 3. Group binding check ────────────────────────────────────────
     binding_result = await db.execute(
@@ -321,77 +315,89 @@ async def receive_subscription_message(
             message=f"该群未绑定商户 (group: {group_id})",
         )
 
-    # ── 4. Handle image: decode base64 → save file ────────────────────
-    media_url = ""
-    message_type = data.message_type
-
-    if message_type == "image" and data.image_base64:
+    # ── 4. Classify image → is it an order? ───────────────────────────
+    async def _process_image_order() -> None:
+        """Background task: OCR → classify → agent pipeline."""
         try:
-            img_bytes = base64.b64decode(data.image_base64)
-            img_dir = os.path.join(os.path.dirname(__file__), "..", "..", "static", "images")
-            os.makedirs(img_dir, exist_ok=True)
+            from app.services.ai_service import _classify_image, _call_llm_with_image
+            from app.services.context_service import get_recent_chat
 
-            # Use event_uuid as filename
-            ext = os.path.splitext(data.image_name)[1] if data.image_name else ".jpg"
-            if not ext:
-                ext = ".jpg"
-            img_filename = f"{event_uuid}{ext}"
-            img_path = os.path.join(img_dir, img_filename)
+            # Get chat context for better classification
+            chat_history = await get_recent_chat(db, group_id, user_id, limit=5)
+            chat_context = None
+            if chat_history:
+                chat_context = "\n".join(
+                    f"{m['role']}: {m['content']}" for m in chat_history[-5:]
+                )
 
-            with open(img_path, "wb") as f:
-                f.write(img_bytes)
+            # Classify: is this image an order?
+            is_order, reason = await _classify_image(img_bytes, "image/jpeg", chat_context)
+            logger.info("Image classification: is_order=%s reason=%s", is_order, reason)
 
-            media_url = f"http://127.0.0.1:8000/static/images/{img_filename}"
-            logger.info("Saved subscription image to %s (%d bytes)", img_path, len(img_bytes))
-        except Exception as e:
-            logger.error("Failed to decode/save image: %s", e)
-            return WebhookResponse(
-                status="error",
-                task_id="",
-                message=f"图片解码失败: {e}",
+            if not is_order:
+                logger.info("Image is not an order, ignoring (group=%s user=%s)", group_id, user_id)
+                return
+
+            # Extract order text from image via vision LLM
+            from app.services.context_service import get_order_habits, format_order_habits
+            habits = await get_order_habits(db, group_id)
+            habits_str = format_order_habits(habits)
+
+            llm_result = await _call_llm_with_image(
+                img_bytes,
+                "image/jpeg",
+                chat_context=chat_context,
+                order_habits=habits_str if habits_str else None,
             )
-    elif message_type == "image" and not data.image_base64:
-        logger.warning("Image message without base64 data, skipping")
-        return WebhookResponse(
-            status="skipped",
-            task_id="",
-            message="图片消息缺少 base64 数据",
-        )
 
-    # ── 5. Create order task ──────────────────────────────────────────
-    task = OrderTask(
-        source_event_id=event_uuid,
-        merchant_id=binding.merchant_id,
-        group_id=group_id,
-        user_id=user_id,
-        message_type=message_type,
-        raw_text=_normalize_text(data.content) if message_type == "text" else "",
-        raw_media_url=media_url if message_type == "image" else "",
-        status=TaskStatus.PENDING,
-    )
-    db.add(task)
-    await db.commit()
-    await db.refresh(task)
+            if not llm_result or not llm_result.get("items"):
+                logger.info("No items extracted from image, ignoring")
+                return
 
-    task_id_str = str(task.id)
-    logger.info("Created task %s from subscription for group '%s'",
-                task_id_str, group_id)
+            # Feed the parsed result through agent's create_order handler
+            from app.services.agent_service import _handle_create_order
+            from app.database import async_session_factory
 
-    # ── 6. Immediate acknowledgment for images ────────────────────────
-    if message_type == "image":
-        asyncio.create_task(
-            notify_wechat_group(
-                session=group_id,
-                content="已收到图片，正在识别中，请稍候...",
-                at=[user_id] if user_id and user_id != "unknown" else None,
-            )
-        )
+            async with async_session_factory() as fresh_db:
+                # Build args similar to what LLM function calling would produce
+                items_for_agent = []
+                for item in llm_result.get("items", []):
+                    items_for_agent.append({
+                        "raw_name": item.get("raw_name", ""),
+                        "quantity": item.get("quantity"),
+                        "unit": item.get("unit"),
+                        "note": item.get("note"),
+                        "store_name": item.get("store_name", "默认") or "默认",
+                    })
 
-    # ── 7. Async AI parsing ───────────────────────────────────────────
-    asyncio.create_task(parse_order_task(task_id_str))
+                agent_args = {
+                    "items": items_for_agent,
+                    "receive_date": llm_result.get("receive_date"),
+                    "remark": llm_result.get("remark"),
+                }
+
+                reply = await _handle_create_order(
+                    fresh_db, group_id, user_id, agent_args, content="[图片订单]"
+                )
+
+                # Save assistant message and notify WeChat
+                from app.services.context_service import save_message as save_msg
+                await save_msg(fresh_db, group_id, user_id, "assistant", reply)
+
+                await notify_wechat_group(
+                    session=group_id,
+                    content=reply,
+                    at=[user_id] if user_id and user_id != "unknown" else None,
+                )
+
+        except Exception:
+            logger.exception("Failed to process image order for %s/%s", group_id, user_id)
+
+    asyncio.create_task(_process_image_order())
 
     return WebhookResponse(
         status="accepted",
-        task_id=task_id_str,
-        message="消息已接收，正在处理",
+        task_id="",
+        message="图片已接收，正在处理",
     )
+

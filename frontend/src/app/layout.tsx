@@ -9,6 +9,8 @@ import {
   LogoutOutlined,
   ShoppingOutlined,
   TeamOutlined,
+  MessageOutlined,
+  CodeOutlined,
 } from '@ant-design/icons';
 import { useRouter, usePathname } from 'next/navigation';
 import zhCN from 'antd/locale/zh_CN';
@@ -42,6 +44,11 @@ function AppShell({ children }: { children: React.ReactNode }) {
       label: '审核任务',
     },
     {
+      key: '/test-agent',
+      icon: <MessageOutlined />,
+      label: 'Test Agent',
+    },
+    {
       key: '/customers',
       icon: <TeamOutlined />,
       label: '客户管理',
@@ -51,12 +58,26 @@ function AppShell({ children }: { children: React.ReactNode }) {
       icon: <ShoppingOutlined />,
       label: '报价单明细',
     },
+    {
+      key: '/prompts',
+      icon: <CodeOutlined />,
+      label: 'Prompt 管理',
+    },
     ...(user.role === 'admin'
       ? [
         {
           key: '/settings',
           icon: <SettingOutlined />,
           label: '商户设置',
+        },
+      ]
+      : []),
+    ...(user.role === 'super_admin'
+      ? [
+        {
+          key: '/admin',
+          icon: <SettingOutlined />,
+          label: '超级管理',
         },
       ]
       : []),

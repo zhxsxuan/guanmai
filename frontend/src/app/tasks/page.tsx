@@ -2,14 +2,14 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { App, Button, Select, Space, Table, Tag, Typography } from 'antd';
-import { EyeOutlined, ReloadOutlined } from '@ant-design/icons';
+import { App, Button, Card, Col, Row, Select, Space, Statistic, Table, Tag, Typography } from 'antd';
+import { EyeOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 
 import type { OrderTask, TaskListResponse } from '@/types';
 import { TaskStatus } from '@/types';
-import { fetchTasks } from '@/services/api';
+import { fetchQuota, fetchTasks } from '@/services/api';
 
 const { Title } = Typography;
 
@@ -38,6 +38,7 @@ export default function TaskListPage() {
     const [loading, setLoading] = useState(false);
     const [statusFilter, setStatusFilter] = useState<TaskStatus | undefined>();
     const [page, setPage] = useState(1);
+    const [quotaUsed, setQuotaUsed] = useState<number | null>(null);
     const pageSize = 20;
 
     const loadTasks = useCallback(async () => {
@@ -59,6 +60,10 @@ export default function TaskListPage() {
     useEffect(() => {
         void loadTasks();
     }, [loadTasks]);
+
+    useEffect(() => {
+        fetchQuota().then(q => setQuotaUsed(q.used)).catch(() => { });
+    }, []);
 
     const columns: ColumnsType<OrderTask> = [
         {
@@ -115,6 +120,21 @@ export default function TaskListPage() {
 
     return (
         <div>
+            {quotaUsed !== null && (
+                <Row gutter={16} style={{ marginBottom: 16 }}>
+                    <Col span={8}>
+                        <Card size="small">
+                            <Statistic
+                                title="AI 订单条目消耗"
+                                value={quotaUsed}
+                                prefix={<ThunderboltOutlined style={{ color: '#faad14' }} />}
+                                suffix="条"
+                            />
+                        </Card>
+                    </Col>
+                </Row>
+            )}
+
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <Title level={3} style={{ margin: 0 }}>审核任务列表</Title>
                 <Space>

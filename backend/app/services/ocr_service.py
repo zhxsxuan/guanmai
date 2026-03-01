@@ -250,24 +250,85 @@ class VisionLLMOCR(OCRProvider):
         return text
 
 
-# ── PaddleOCR Provider (stub) ────────────────────────────────────────
+# ── PaddleOCR Provider ───────────────────────────────────────────────
+
+
+# Singleton: initialized once, reused across requests
+_paddle_ocr_instance = None
+
+
+def _get_paddle_ocr():
+    """Lazy-load PaddleOCR model (singleton)."""
+    global _paddle_ocr_instance
+    if _paddle_ocr_instance is None:
+        import os
+        os.environ["PADDLE_DISABLE_PIR"] = "1"
+        os.environ["FLAGS_use_mkldnn"] = "0"
+        
+        from paddleocr import PaddleOCR  # type: ignore[import-untyped]
+        _paddle_ocr_instance = PaddleOCR(
+            use_doc_orientation_classify=False,
+            use_doc_unwarping=False,
+            use_textline_orientation=False,
+        )
+        logger.info("PaddleOCR model loaded (singleton)")
+    return _paddle_ocr_instance
+
+
+def _paddle_ocr_from_path(tmp_path: str) -> tuple[str, float]:
+    """Run PaddleOCR on a file path (synchronous).
+
+    Returns (extracted_text, avg_confidence).
+    """
+    ocr = _get_paddle_ocr()
+    result = ocr.predict(input=tmp_path)
+
+    lines: list[str] = []
+    scores: list[float] = []
+    for res in result:
+        # PaddleOCR 3.x: result object has rec_texts and rec_scores
+        rec_texts = getattr(res, "rec_texts", None)
+        rec_scores = getattr(res, "rec_scores", None)
+
+        if rec_texts and rec_scores:
+            for text, score in zip(rec_texts, rec_scores):
+                if text.strip():
+                    lines.append(text.strip())
+                    scores.append(float(score))
+        else:
+            # Fallback: try to access via dict-like interface or json
+            try:
+                json_data = res.json if hasattr(res, "json") else {}
+                if isinstance(json_data, dict):
+                    for text, score in zip(
+                        json_data.get("rec_texts", []),
+                        json_data.get("rec_scores", []),
+                    ):
+                        if text.strip():
+                            lines.append(text.strip())
+                            scores.append(float(score))
+            except Exception:
+                logger.warning("Could not parse PaddleOCR result entry")
+
+    extracted = "\n".join(lines)
+    avg_conf = sum(scores) / len(scores) if scores else 0.0
+    return extracted, avg_conf
 
 
 class PaddleOCRProvider(OCRProvider):
-    """Use PaddleOCR for local Chinese text extraction.
+    """Use PaddleOCR 3.x for local Chinese text extraction.
 
-    Requires: pip install paddlepaddle paddleocr
+    Requires: pip install paddleocr
     First run will download models (~150MB).
     """
 
     async def extract_text(self, image_url: str) -> str:
         try:
             import tempfile
-
-            from paddleocr import PaddleOCR  # type: ignore[import-untyped]
+            import asyncio
 
             # Download image
-            async with httpx.AsyncClient(timeout=30.0) as client:
+            async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
                 resp = await client.get(image_url)
                 resp.raise_for_status()
 
@@ -275,27 +336,69 @@ class PaddleOCRProvider(OCRProvider):
                 f.write(resp.content)
                 tmp_path = f.name
 
-            # Run OCR (PaddleOCR is sync, runs in event loop — ok for background task)
-            ocr = PaddleOCR(use_angle_cls=True, lang="ch", show_log=False)
-            result = ocr.ocr(tmp_path, cls=True)
+            # PaddleOCR is sync — run in thread pool to avoid blocking event loop
+            loop = asyncio.get_event_loop()
+            extracted, avg_conf = await loop.run_in_executor(
+                None, _paddle_ocr_from_path, tmp_path
+            )
 
-            # Extract text lines
-            lines = []
-            if result and result[0]:
-                for line in result[0]:
-                    text = line[1][0]  # (text, confidence)
-                    lines.append(text)
+            # Clean up
+            import os
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
-            extracted = "\n".join(lines)
-            logger.info("PaddleOCR extracted %d chars from %d lines", len(extracted), len(lines))
+            logger.info(
+                "PaddleOCR extracted %d chars from image (avg confidence: %.2f)",
+                len(extracted), avg_conf,
+            )
             return extracted
 
-        except ImportError:
-            logger.error("PaddleOCR not installed. Run: pip install paddlepaddle paddleocr")
-            return ""
-        except Exception:
+        except Exception as e:
             logger.exception("PaddleOCR extraction failed")
-            return ""
+            raise e
+
+    async def extract_text_from_bytes(
+        self, img_bytes: bytes, media_type: str
+    ) -> tuple[str, float]:
+        """Extract text from in-memory image bytes.
+
+        Returns (extracted_text, avg_confidence).
+        Avoids re-downloading the image when bytes are already available.
+        """
+        import asyncio
+        import os
+        import tempfile
+
+        ext = {
+            "image/png": ".png",
+            "image/gif": ".gif",
+            "image/webp": ".webp",
+        }.get(media_type, ".jpg")
+
+        with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as f:
+            f.write(img_bytes)
+            tmp_path = f.name
+
+        try:
+            loop = asyncio.get_event_loop()
+            extracted, avg_conf = await loop.run_in_executor(
+                None, _paddle_ocr_from_path, tmp_path
+            )
+            logger.info(
+                "PaddleOCR (from bytes) extracted %d chars (avg confidence: %.2f)",
+                len(extracted), avg_conf,
+            )
+            return extracted, avg_conf
+        except Exception as e:
+            logger.exception("PaddleOCR extraction from bytes failed")
+            raise e
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
 
 # ── Tencent Cloud OCR Provider (stub) ────────────────────────────────

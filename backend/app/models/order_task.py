@@ -4,7 +4,7 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Index, String, Text, text
+from sqlalchemy import DateTime, Enum, ForeignKey, Index, String, Text, text, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -81,7 +81,7 @@ class OrderTask(Base):
         DateTime(timezone=True),
         nullable=False,
         server_default=text("NOW()"),
-        onupdate=datetime.now,
+        onupdate=func.now(),
     )
 
     __table_args__ = (

@@ -1,6 +1,7 @@
 """Pydantic schemas for authentication and merchant management."""
 
 import uuid
+from datetime import datetime
 
 from pydantic import BaseModel, Field
 
@@ -82,3 +83,53 @@ class GroupBindingResponse(BaseModel):
     created_at: str
 
     model_config = {"from_attributes": True}
+
+
+# ── SSO schemas ────────────────────────────────────────────────────────
+
+
+class GmSsoRequest(BaseModel):
+    code: str = Field(..., min_length=1, description="观麦 ERP 跳转携带的 base64url 认证码")
+
+
+class QuotaInfo(BaseModel):
+    used: int = Field(0, description="已使用条目数")
+    total: int = Field(1000, description="总条目数")
+
+
+class GmSsoResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserInfo
+    quota: QuotaInfo
+
+
+# ── Super Admin schemas ────────────────────────────────────────────────
+
+
+class AdminMerchantRead(BaseModel):
+    id: uuid.UUID
+    name: str
+    gm_station_id: str | None = None
+    gm_group_id: str | None = None
+    quota_used: int
+    total_quota: int
+    is_active: bool
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class AdminMerchantCreate(BaseModel):
+    name: str = Field(..., min_length=2, max_length=255)
+    gm_station_id: str | None = None
+    gm_group_id: str | None = None
+    total_quota: int = 1000
+
+
+class AdminMerchantUpdate(BaseModel):
+    name: str | None = None
+    gm_station_id: str | None = None
+    total_quota: int | None = None
+    is_active: bool | None = None
+

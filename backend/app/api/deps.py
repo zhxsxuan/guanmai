@@ -52,3 +52,17 @@ async def get_current_user(
         )
 
     return user
+
+
+async def get_super_admin(
+    current_user: User = Depends(get_current_user),
+) -> User:
+    """Validate that the current user is a SUPER_ADMIN."""
+    from app.models.merchant import UserRole
+
+    if current_user.role != UserRole.SUPER_ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="需要超级管理员权限",
+        )
+    return current_user

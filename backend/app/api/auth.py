@@ -7,8 +7,11 @@ from app.api.deps import get_current_user
 from app.database import get_db
 from app.models.merchant import User
 from app.schemas.auth import (
+    GmSsoRequest,
+    GmSsoResponse,
     LoginRequest,
     MerchantRegisterRequest,
+    QuotaInfo,
     TokenResponse,
     UserInfo,
 )
@@ -53,6 +56,32 @@ async def login(
         )
     token = create_access_token(user.id, user.merchant_id)
     return TokenResponse(access_token=token)
+
+
+@router.post("/gm-sso", response_model=GmSsoResponse)
+async def gm_sso_login(
+    data: GmSsoRequest,
+    db: AsyncSession = Depends(get_db),
+) -> GmSsoResponse:
+    """SSO login via Guanmai ERP code — validate identity and issue JWT."""
+    from app.services.gm_sso_service import validate_gm_code
+
+    user, merchant = await validate_gm_code(data.code, db)
+    await db.commit()
+
+    token = create_access_token(user.id, merchant.id)
+    return GmSsoResponse(
+        access_token=token,
+        user=UserInfo(
+            id=user.id,
+            merchant_id=merchant.id,
+            merchant_name=merchant.name,
+            username=user.username,
+            display_name=user.display_name,
+            role=user.role.value,
+        ),
+        quota=QuotaInfo(used=merchant.quota_used),
+    )
 
 
 @router.get("/me", response_model=UserInfo)
