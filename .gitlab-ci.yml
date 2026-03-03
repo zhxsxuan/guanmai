@@ -62,7 +62,7 @@ build-frontend:
 
     - |
       echo "开始更新环境资源"
-      # kubectl apply -k deploy/kubernetes/
+      kubectl apply -k deploy/kubernetes/
 
     
 
@@ -71,6 +71,7 @@ deploy-backend:
     APP_NAME: ${BACKEND_PROJECT_NAME}
     APP_PORT: 8000
     PROJECT_NAME: ${BACKEND_PROJECT_NAME}
+    BACKEND_CONFIG_PATCH: "patch-backend.yaml"
   extends:
     - .deploy_k8s
   rules:

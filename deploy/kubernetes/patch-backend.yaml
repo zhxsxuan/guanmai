@@ -1,0 +1,66 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-chatbot-backend
+  namespace: ai-order-chatbot
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret   # 需预先在集群中手动创建
+                  key: username
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret   # 需预先在集群中手动创建
+                  key: password
+            - name: POSTGRES_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret   # 需预先在集群中手动创建
+                  key: host
+            - name: POSTGRES_PORT
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret   # 需预先在集群中手动创建
+                  key: port
+            - name: POSTGRES_DATABASE
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret   # 需预先在集群中手动创建
+                  key: dbname
+            - name: DATABASE_URL
+              # 关键：使用 $(VAR) 格式拼接，K8s 会自动从上方变量取值
+              value: "postgresql+asyncpg://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(POSTGRES_DATABASE)"
+            - name: REDIS_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: redis-secret   # 需预先在集群中手动创建
+                  key: host
+            - name: REDIS_PORT
+              valueFrom:
+                secretKeyRef:
+                  name: redis-secret   # 需预先在集群中手动创建
+                  key: port
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: redis-secret   # 需预先在集群中手动创建
+                  key: password
+            - name: REDIS_USER
+              valueFrom:
+                secretKeyRef:
+                  name: redis-secret   # 需预先在集群中手动创建
+                  key: username
+            - name: REDIS_DATABASE
+              valueFrom:
+                secretKeyRef:
+                  name: redis-secret   # 需预先在集群中手动创建
+                  key: dbname
+            - name: REDIS_URL
+              value: "redis://$(REDIS_USER):$(REDIS_PASSWORD)@$(REDIS_HOST):$(REDIS_PORT)/$(REDIS_DATABASE)"
