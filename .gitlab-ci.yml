@@ -73,7 +73,7 @@ deploy-backend:
   before_script:
     - |
       echo "载入后端专用补丁文件"
-      sed -i "/patches:/a\- path: ${BACKEND_CONFIG_PATCH}" deploy/kubernetes/kustomization.template
+      sed -i "/patches:/a\  - path: ${BACKEND_CONFIG_PATCH}" deploy/kubernetes/kustomization.template
   extends:
     - .deploy_k8s
   rules:
