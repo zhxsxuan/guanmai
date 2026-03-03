@@ -37,6 +37,12 @@ class Merchant(Base):
     gm_group_id: Mapped[str | None] = mapped_column(
         String(100), nullable=True, unique=True, comment="观麦 group_id (partner_id)，SSO 关联键"
     )
+    gm_appid: Mapped[str | None] = mapped_column(
+        String(200), nullable=True, comment="观麦 OpenAPI AppID"
+    )
+    gm_secret: Mapped[str | None] = mapped_column(
+        String(200), nullable=True, comment="观麦 OpenAPI Secret"
+    )
     gm_api_token: Mapped[str | None] = mapped_column(
         String(500), nullable=True, comment="观麦 API Token"
     )
@@ -148,6 +154,11 @@ class GroupBinding(Base):
         JSONB,
         nullable=True,
         comment="门店别名到观麦客户ID映射",
+    )
+    reviewer_user_ids: Mapped[list | None] = mapped_column(  # type: ignore[type-arg]
+        JSONB,
+        nullable=True,
+        comment="绑定的审核员 User ID 列表（空则所有人可见）",
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("NOW()")

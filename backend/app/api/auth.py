@@ -80,7 +80,7 @@ async def gm_sso_login(
             display_name=user.display_name,
             role=user.role.value,
         ),
-        quota=QuotaInfo(used=merchant.quota_used),
+        quota=QuotaInfo(available_quota=0, is_active=True, name=merchant.name),
     )
 
 

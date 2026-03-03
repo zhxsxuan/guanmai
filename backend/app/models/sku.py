@@ -13,8 +13,7 @@ from app.models.order_task import Base
 class SKUCache(Base):
     """Cached SKU from Guanmai system.
 
-    Global table (not per-merchant) since all users share the same
-    Guanmai station.
+    Per-merchant table — each merchant has its own set of SKUs.
     """
 
     __tablename__ = "sku_cache"
@@ -24,6 +23,12 @@ class SKUCache(Base):
         primary_key=True,
         default=uuid.uuid4,
         server_default=text("gen_random_uuid()"),
+    )
+    merchant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        nullable=True,
+        index=True,
+        comment="所属商户 ID (为空=旧数据/全局)",
     )
     gm_sku_id: Mapped[str] = mapped_column(
         String(100),
@@ -123,5 +128,5 @@ class SKUCache(Base):
     __table_args__ = (
         Index("idx_sku_cache_name", "name"),
         Index("idx_sku_cache_active", "is_active"),
-        Index("uq_sku_cache_sku_customer", "gm_sku_id", "gm_customer_id", unique=True),
+        Index("uq_sku_cache_sku_customer_merchant", "gm_sku_id", "gm_customer_id", "merchant_id", unique=True),
     )

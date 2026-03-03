@@ -1,5 +1,6 @@
 """Merchant management API: operator CRUD and group binding management."""
 
+import logging
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -17,6 +18,9 @@ from app.schemas.auth import (
     QuotaInfo,
 )
 from app.services.auth_service import AuthService
+from app.services.guanmai_client import get_guanmai_client_for_merchant
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/merchant", tags=["Merchant"])
 
@@ -26,14 +30,40 @@ async def get_quota(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> QuotaInfo:
-    """Get current merchant's AI order usage quota."""
+    """Get current merchant's AI order quota.
+
+    Priority: Guanmai API first, local fallback when unavailable.
+    """
+    from sqlalchemy import select as sa_select
+    from app.models.merchant import Merchant
+
     result = await db.execute(
-        select(Merchant).where(Merchant.id == current_user.merchant_id)
+        sa_select(Merchant).where(Merchant.id == current_user.merchant_id)
     )
     merchant = result.scalar_one_or_none()
     if merchant is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="商户不存在")
-    return QuotaInfo(used=merchant.quota_used or 0)
+        return QuotaInfo(available_quota=0, is_active=False, name="商户不存在")
+
+    # Try Guanmai API first (primary source)
+    client = get_guanmai_client_for_merchant(merchant)
+    if client.is_configured:
+        try:
+            data = await client.get_subscription_quota()
+            return QuotaInfo(
+                available_quota=data.get("available_quota", 0),
+                is_active=bool(data.get("is_active", 0)),
+                name=data.get("name", merchant.name or ""),
+            )
+        except Exception as e:
+            logger.warning("Guanmai quota API unavailable, falling back to local: %s", e)
+
+    # Fallback: local quota tracking
+    local_remaining = merchant.total_quota - merchant.quota_used
+    return QuotaInfo(
+        available_quota=local_remaining,
+        is_active=merchant.is_active,
+        name=merchant.name or "",
+    )
 
 
 def _require_admin(user: User) -> None:

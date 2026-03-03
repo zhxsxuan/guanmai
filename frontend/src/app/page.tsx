@@ -19,7 +19,7 @@ export default function DashboardPage() {
   useEffect(() => {
     fetchStats()
       .then(setStats)
-      .catch(() => setStats({ pending: 0, reviewing: 0, done: 0, failed: 0 }))
+      .catch(() => setStats({ pending: 0, done: 0, failed: 0 }))
       .finally(() => setLoading(false));
   }, []);
 
@@ -31,7 +31,7 @@ export default function DashboardPage() {
     );
   }
 
-  const s = stats ?? { pending: 0, reviewing: 0, done: 0, failed: 0 };
+  const s = stats ?? { pending: 0, done: 0, failed: 0 };
 
   return (
     <div>
@@ -41,27 +41,17 @@ export default function DashboardPage() {
       </Paragraph>
 
       <Row gutter={[16, 16]} style={{ marginTop: 24 }}>
-        <Col xs={24} sm={12} lg={6}>
+        <Col xs={24} sm={12} lg={8}>
           <Card>
             <Statistic
-              title="待审核"
+              title="待处理"
               value={s.pending}
               prefix={<ClockCircleOutlined style={{ color: '#faad14' }} />}
               styles={{ content: { color: '#faad14' } }}
             />
           </Card>
         </Col>
-        <Col xs={24} sm={12} lg={6}>
-          <Card>
-            <Statistic
-              title="审核中"
-              value={s.reviewing}
-              prefix={<FileSearchOutlined style={{ color: '#1677ff' }} />}
-              styles={{ content: { color: '#1677ff' } }}
-            />
-          </Card>
-        </Col>
-        <Col xs={24} sm={12} lg={6}>
+        <Col xs={24} sm={12} lg={8}>
           <Card>
             <Statistic
               title="已完成"
@@ -71,7 +61,7 @@ export default function DashboardPage() {
             />
           </Card>
         </Col>
-        <Col xs={24} sm={12} lg={6}>
+        <Col xs={24} sm={12} lg={8}>
           <Card>
             <Statistic
               title="失败"

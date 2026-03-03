@@ -22,14 +22,18 @@ class GuanmaiClient:
 
     BASE_URL = "https://open.guanmai.cn/v1/api"
 
-    def __init__(self):
+    def __init__(self, appid: str = "", secret: str = ""):
+        self._appid = appid
+        self._secret = secret
         self._access_token: str = ""
         self._token_expires: float = 0.0
         self._http: httpx.AsyncClient | None = None
 
     @property
     def is_configured(self) -> bool:
-        return bool(settings.gm_appid and settings.gm_secret)
+        appid = self._appid or settings.gm_appid
+        secret = self._secret or settings.gm_secret
+        return bool(appid and secret)
 
     def _get_http(self) -> httpx.AsyncClient:
         """Get or create a persistent HTTP client."""
@@ -56,12 +60,15 @@ class GuanmaiClient:
         if not self.is_configured:
             raise RuntimeError("Guanmai API credentials not configured (GM_APPID / GM_SECRET)")
 
+        appid = self._appid or settings.gm_appid
+        secret = self._secret or settings.gm_secret
+
         client = self._get_http()
         resp = await client.post(
             f"{self.BASE_URL}/auth/access_token/get/1.0",
             json={
-                "appid": settings.gm_appid,
-                "secret": settings.gm_secret,
+                "appid": appid,
+                "secret": secret,
             },
         )
         resp.raise_for_status()
@@ -125,6 +132,33 @@ class GuanmaiClient:
             "/product/salemenu/list/1.0",
             params={"offset": offset, "limit": limit},
         )
+        return result.get("data", [])
+
+    async def list_categories(self, category1_id: str | None = None, category2_id: str | None = None) -> list[dict]:
+        """Fetch product categories (品类/pinlei) list.
+
+        Guanmai hierarchy: 一级分类 → 二级分类 → 品类(pinlei) → SPU → SKU
+        This calls /product/pinlei/list/1.0.
+        """
+        params: dict = {}
+        if category1_id:
+            params["category1_id"] = category1_id
+        if category2_id:
+            params["category2_id"] = category2_id
+        result = await self._get("/product/pinlei/list/1.0", params=params)
+        return result.get("data", [])
+
+    async def list_category1(self) -> list[dict]:
+        """Fetch top-level categories (一级分类)."""
+        result = await self._get("/product/category1/list/1.0")
+        return result.get("data", [])
+
+    async def list_category2(self, category1_id: str | None = None) -> list[dict]:
+        """Fetch second-level categories (二级分类)."""
+        params: dict = {}
+        if category1_id:
+            params["category1_id"] = category1_id
+        result = await self._get("/product/category2/list/1.0", params=params)
         return result.get("data", [])
 
     async def create_spu(self, spu_name: str, std_unit_name: str, pinlei_id: str) -> str:
@@ -347,14 +381,154 @@ class GuanmaiClient:
         logger.info("Fetched %d SKUs for customer %s", len(all_skus), customer_id)
         return all_skus
 
+    # ── Quota / Subscription Management ──────────────────────────────
 
-# Module-level singleton
+    async def get_subscription_quota(self) -> dict:
+        """获取租户智能录单额度信息.
+
+        Returns:
+            dict with keys: id, group_id, name, is_active, available_quota,
+            open_time, create_time, update_time
+        """
+        result = await self._get("/orderagent/get/1.0")
+        if result.get("code") != 0:
+            raise RuntimeError(f"获取额度失败: {result.get('msg', 'unknown')}")
+        return result.get("data", {})
+
+    async def consume_quota(
+        self,
+        customer_id: str,
+        order_count: int = 1,
+        order_line_count: int = 0,
+    ) -> dict:
+        """上报智能录单消耗额度.
+
+        Args:
+            customer_id: 观麦客户 ID (下单对象)
+            order_count: 订单数量，通常为 1
+            order_line_count: 订单商品行数 (SKU 种类数)
+
+        Returns:
+            API 响应 {code, msg}
+        """
+        result = await self._post(
+            "/orderagent/quota-consume/1.0",
+            data={
+                "customer_id": customer_id,
+                "order_count": order_count,
+                "order_line_count": order_line_count,
+            },
+        )
+        if result.get("code") != 0:
+            logger.warning(
+                "Quota consumption report failed for customer %s: %s",
+                customer_id, result.get("msg"),
+            )
+        else:
+            logger.info(
+                "Quota consumed: customer=%s, orders=%d, lines=%d",
+                customer_id, order_count, order_line_count,
+            )
+        return result
+
+    async def get_customer_recent_orders(
+        self,
+        customer_id: str | None = None,
+        days: int = 30,
+        limit: int = 50,
+    ) -> list[dict]:
+        """Fetch recent orders for LLM context (READ-ONLY).
+
+        Uses GET /order/list/1.0 to retrieve recent orders.
+        Returns simplified order dicts with product details.
+        """
+        from datetime import datetime, timedelta
+
+        end_date = datetime.now().strftime("%Y-%m-%d")
+        start_date = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
+
+        token = await self._ensure_token()
+        client = self._get_http()
+
+        params: dict = {
+            "access_token": token,
+            "query_type": 2,  # by delivery date
+            "start_date": start_date,
+            "end_date": end_date,
+            "offset": 0,
+            "limit": limit,
+        }
+        if customer_id:
+            params["customer_id"] = customer_id
+
+        try:
+            resp = await client.get(
+                f"{self.BASE_URL}/order/list/1.0",
+                params=params,
+            )
+            resp.raise_for_status()
+            result = resp.json()
+
+            if result.get("code") != 0:
+                logger.warning(
+                    "Order list API error: code=%s, msg=%s",
+                    result.get("code"), result.get("msg"),
+                )
+                return []
+
+            orders = result.get("data") or []
+            if not isinstance(orders, list):
+                return []
+
+            # Simplify for LLM context
+            # Note: list API doesn't include per-SKU details,
+            # but includes customer, date, total, and remark
+            simplified = []
+            for order in orders:
+                customer = order.get("customer") or {}
+                simplified.append({
+                    "order_id": order.get("order_id", ""),
+                    "customer_name": customer.get("customer_name", ""),
+                    "receive_date": (order.get("receive_begin_time") or "")[:10],
+                    "total_price": order.get("total_price"),
+                    "status": order.get("status"),
+                    "remark": order.get("last_remark") or order.get("remark") or "",
+                })
+            return simplified
+
+        except Exception as e:
+            logger.error("Failed to fetch customer recent orders: %s", e)
+            return []
+
+
+# Module-level singleton (uses global env credentials)
 _client: GuanmaiClient | None = None
+
+# Per-merchant client cache
+_merchant_clients: dict[str, GuanmaiClient] = {}
 
 
 def get_guanmai_client() -> GuanmaiClient:
-    """Get or create the Guanmai API client singleton."""
+    """Get or create the Guanmai API client singleton (global credentials)."""
     global _client
     if _client is None:
         _client = GuanmaiClient()
     return _client
+
+
+def get_guanmai_client_for_merchant(merchant) -> GuanmaiClient:
+    """Get or create a GuanmaiClient for a specific merchant.
+
+    Uses the merchant's own gm_appid/gm_secret if available,
+    otherwise falls back to the global singleton.
+    """
+    if not merchant.gm_appid or not merchant.gm_secret:
+        return get_guanmai_client()
+
+    key = str(merchant.id)
+    if key not in _merchant_clients:
+        _merchant_clients[key] = GuanmaiClient(
+            appid=merchant.gm_appid,
+            secret=merchant.gm_secret,
+        )
+    return _merchant_clients[key]

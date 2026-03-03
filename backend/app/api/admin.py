@@ -50,6 +50,8 @@ async def create_merchant(
         name=data.name,
         gm_station_id=data.gm_station_id,
         gm_group_id=data.gm_group_id,
+        gm_appid=data.gm_appid,
+        gm_secret=data.gm_secret,
         total_quota=data.total_quota,
     )
     db.add(merchant)
@@ -74,6 +76,10 @@ async def update_merchant(
         merchant.name = data.name
     if data.gm_station_id is not None:
         merchant.gm_station_id = data.gm_station_id
+    if data.gm_appid is not None:
+        merchant.gm_appid = data.gm_appid
+    if data.gm_secret is not None:
+        merchant.gm_secret = data.gm_secret
     if data.total_quota is not None:
         merchant.total_quota = data.total_quota
     if data.is_active is not None:

@@ -66,8 +66,9 @@ export interface GroupBindingInfo {
 // ── SSO types ────────────────────────────────────────────────────────
 
 export interface QuotaInfo {
-    used: number;
-    total: number;
+    available_quota: number;
+    is_active: boolean;
+    name: string;
 }
 
 

@@ -22,10 +22,11 @@ import {
     Space,
     Spin,
     Tag,
+    TimePicker,
     Tooltip,
     Typography,
 } from 'antd';
-import { ArrowLeftOutlined, CheckOutlined, DeleteOutlined, PlusOutlined, CalendarOutlined, EditOutlined, ShopOutlined, WarningOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined, CheckOutlined, ClockCircleOutlined, DeleteOutlined, PlusOutlined, CalendarOutlined, EditOutlined, ShopOutlined, WarningOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 
 import type { HumanEditItem, HumanDateGroup, OrderTask, ParsedItem, ParsedDateGroup } from '@/types';
@@ -36,12 +37,8 @@ import { ManualSkuDialog } from '../components/ManualSkuDialog';
 
 const { Title, Text } = Typography;
 
-const STATUS_TAG_CONFIG: Record<TaskStatus, { color: string; label: string }> = {
-    [TaskStatus.PENDING]: { color: 'gold', label: '待审核' },
-    [TaskStatus.PENDING_MANUAL_SKU]: { color: 'purple', label: '待补商品' },
-    [TaskStatus.PENDING_MANUAL_STORE]: { color: 'magenta', label: '待补门店映射' },
-    [TaskStatus.REVIEWING]: { color: 'blue', label: '审核中' },
-    [TaskStatus.SUBMITTED]: { color: 'cyan', label: '已提交' },
+const STATUS_TAG: Record<TaskStatus, { color: string; label: string }> = {
+    [TaskStatus.PENDING]: { color: 'gold', label: '待处理' },
     [TaskStatus.DONE]: { color: 'green', label: '已完成' },
     [TaskStatus.FAILED]: { color: 'red', label: '失败' },
 };
@@ -125,8 +122,10 @@ export default function TaskDetailPage() {
     const [skuDialogOpen, setSkuDialogOpen] = useState(false);
     const [activeSkuName, setActiveSkuName] = useState('');
     const [storeOptions, setStoreOptions] = useState<string[]>([]);
+    // Per-group delivery time: key = groupIdx, value = [beginTime, endTime]
+    const [groupReceiveTimes, setGroupReceiveTimes] = useState<Record<number, [dayjs.Dayjs, dayjs.Dayjs]>>({});
 
-    const isEditable = task?.status === TaskStatus.PENDING || task?.status === TaskStatus.REVIEWING;
+    const isEditable = task?.status === TaskStatus.PENDING;
 
     const loadTask = useCallback(async () => {
         if (!taskId) return;
@@ -271,7 +270,7 @@ export default function TaskDetailPage() {
                 : { items: editItems };
             const result = await updateTask(task.id, {
                 human_result,
-                status: TaskStatus.REVIEWING,
+                status: TaskStatus.PENDING,
             });
             setTask(result);
             void message.success('已保存');
@@ -282,23 +281,35 @@ export default function TaskDetailPage() {
         }
     };
 
+    // ── Helper: get receive times for a group ────────────────
+    const getGroupReceiveTime = (groupIdx: number, group: HumanDateGroup) => {
+        const targetDate = group.receive_date || dayjs().add(1, 'day').format('YYYY-MM-DD');
+        const times = groupReceiveTimes[groupIdx];
+        const beginTime = times ? times[0].format('HH:mm:ss') : '06:00:00';
+        const endTime = times ? times[1].format('HH:mm:ss') : '22:00:00';
+        return {
+            receive_begin_time: `${targetDate} ${beginTime}`,
+            receive_end_time: `${targetDate} ${endTime}`,
+        };
+    };
+
     // ── Confirm single group ────────────────────────────────
     const handleConfirmGroup = async (groupIndex: number) => {
         if (!task || !editGroups) return;
         setSubmitting(groupIndex);
         try {
             const group = editGroups[groupIndex];
-            const targetDate = group.receive_date || dayjs().add(1, 'day').format('YYYY-MM-DD');
+            const { receive_begin_time, receive_end_time } = getGroupReceiveTime(groupIndex, group);
 
             const result = await confirmTask(task.id, {
                 human_result: { items: [], date_groups: editGroups },
-                receive_begin_time: `${targetDate} 06:00:00`,
-                receive_end_time: `${targetDate} 22:00:00`,
+                receive_begin_time,
+                receive_end_time,
                 group_index: groupIndex,
             });
             setTask(result);
 
-            if (result.status === TaskStatus.SUBMITTED) {
+            if (result.status === TaskStatus.DONE) {
                 void message.success('所有组已提交完成');
             } else {
                 void message.success(`已提交: ${group.receive_date ?? '未知日期'} / ${group.store_name}`);
@@ -328,7 +339,7 @@ export default function TaskDetailPage() {
             });
             setTask(result);
 
-            if (result.status === TaskStatus.SUBMITTED) {
+            if (result.status === TaskStatus.DONE) {
                 void message.success(`下单成功：${formatOpenapiOrderId(result.openapi_order_id)}`);
             } else {
                 void message.warning(result.error_message || '任务已更新');
@@ -356,7 +367,7 @@ export default function TaskDetailPage() {
     }
     if (!task) return <Empty description='任务不存在' />;
 
-    const statusConfig = STATUS_TAG_CONFIG[task.status];
+    const statusConfig = STATUS_TAG[task.status];
 
     // ── Lookup AI confidence for an item ──────────────────────
     const getAiConfidence = (groupIdx: number, itemIdx: number): number | null => {
@@ -428,6 +439,27 @@ export default function TaskDetailPage() {
                             )
                         )}
                         <Text type='secondary'>({group.items.length} 项)</Text>
+                        <ClockCircleOutlined style={{ marginLeft: 8 }} />
+                        {isEditable && !submitted ? (
+                            <TimePicker.RangePicker
+                                size='small'
+                                format='HH:mm'
+                                minuteStep={30}
+                                value={groupReceiveTimes[groupIdx] ?? [dayjs('06:00', 'HH:mm'), dayjs('22:00', 'HH:mm')]}
+                                onChange={(times) => {
+                                    if (times && times[0] && times[1]) {
+                                        setGroupReceiveTimes(prev => ({ ...prev, [groupIdx]: [times[0]!, times[1]!] }));
+                                    }
+                                }}
+                                placeholder={['送货开始', '送货结束']}
+                                style={{ width: 160 }}
+                            />
+                        ) : (
+                            <Text type='secondary' style={{ fontSize: 12 }}>
+                                {(groupReceiveTimes[groupIdx]?.[0] ?? dayjs('06:00', 'HH:mm')).format('HH:mm')}
+                                ~{(groupReceiveTimes[groupIdx]?.[1] ?? dayjs('22:00', 'HH:mm')).format('HH:mm')}
+                            </Text>
+                        )}
                         {submitted && <Badge status='success' text={`已提交: ${orderId ?? ''}`} />}
                     </Space>
                 }

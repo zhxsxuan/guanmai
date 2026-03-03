@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api.router import api_router
 from app.api.product_router import router as product_router
 from app.api.webhook import router as webhook_router
+from app.api.order_sync_router import router as order_sync_router
 from app.config import settings
 
 app = FastAPI(
@@ -31,6 +32,7 @@ app.add_middleware(
 app.include_router(api_router)
 app.include_router(webhook_router, prefix="/api/v1")
 app.include_router(product_router, prefix="/api/v1")
+app.include_router(order_sync_router, prefix="/api/v1")
 
 # Test agent router — only in debug mode
 if settings.debug:

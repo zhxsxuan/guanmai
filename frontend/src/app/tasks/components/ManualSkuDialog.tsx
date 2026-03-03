@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Modal, Form, Input, InputNumber, Select, message, Spin, Row, Col } from 'antd';
-import { fetchSalemenuList, createSpu, createSku, retryTask } from '@/services/api';
+import { fetchSalemenuList, fetchCategoryList, createSku, retryTask } from '@/services/api';
 
 interface ManualSkuDialogProps {
     open: boolean;
@@ -20,6 +20,7 @@ export const ManualSkuDialog: React.FC<ManualSkuDialogProps> = ({
     const [form] = Form.useForm();
     const [submitting, setSubmitting] = useState(false);
     const [menus, setMenus] = useState<{ id: string; name: string }[]>([]);
+    const [categories, setCategories] = useState<{ id: string; name: string }[]>([]);
     const [loadingMenus, setLoadingMenus] = useState(false);
 
     useEffect(() => {
@@ -28,22 +29,28 @@ export const ManualSkuDialog: React.FC<ManualSkuDialogProps> = ({
                 sku_name: initialSkuName,
                 sale_unit_name: '斤',
                 sale_price: 1.0,
-                pinlei_id: 'C10001', // Example default generic category, real app might fetch this
             });
-            void loadMenus();
+            void loadData();
         }
     }, [open, initialSkuName, form]);
 
-    const loadMenus = async () => {
+    const loadData = async () => {
         setLoadingMenus(true);
         try {
-            const list = await fetchSalemenuList();
-            setMenus(list);
-            if (list.length > 0) {
-                form.setFieldsValue({ salemenu_id: list[0].id });
+            const [menuList, categoryList] = await Promise.all([
+                fetchSalemenuList(),
+                fetchCategoryList(),
+            ]);
+            setMenus(menuList);
+            setCategories(categoryList);
+            if (menuList.length > 0) {
+                form.setFieldsValue({ salemenu_id: menuList[0].id });
+            }
+            if (categoryList.length > 0) {
+                form.setFieldsValue({ pinlei_id: categoryList[0].id });
             }
         } catch (err) {
-            void message.error('获取报价单失败');
+            void message.error('获取报价单或品类列表失败');
         } finally {
             setLoadingMenus(false);
         }
@@ -127,11 +134,17 @@ export const ManualSkuDialog: React.FC<ManualSkuDialogProps> = ({
                         <Col span={12}>
                             <Form.Item
                                 name="pinlei_id"
-                                label="所属品类 ID"
-                                rules={[{ required: true, message: '请输入对应的观麦品类 ID' }]}
-                                tooltip="若没有绑定的 SPU 时会自动在观麦后台建 SPU，需要品类 ID (例如 C00101)。建议后续在观麦完善真实树状选择"
+                                label="所属品类"
+                                rules={[{ required: true, message: '请选择品类' }]}
+                                tooltip="创建 SPU 时需要指定品类，品类来自观麦后台配置"
                             >
-                                <Input placeholder="用于建 SPU" />
+                                <Select
+                                    placeholder="选择品类"
+                                    options={categories.map((c) => ({ label: c.name, value: c.id }))}
+                                    showSearch
+                                    optionFilterProp="label"
+                                    notFoundContent={categories.length === 0 ? '未找到品类，请检查观麦配置' : undefined}
+                                />
                             </Form.Item>
                         </Col>
 

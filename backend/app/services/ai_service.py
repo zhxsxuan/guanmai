@@ -510,6 +510,7 @@ async def _call_llm(
     text: str,
     chat_context: str | None = None,
     order_habits: str | None = None,
+    gm_order_history: str | None = None,
     custom_prompt: str | None = None,
 ) -> dict:
     """Call LLM API to parse order text into structured items."""
@@ -543,6 +544,8 @@ async def _call_llm(
 
     if order_habits:
         sys_prompt += f"\n\n# 该客户的历史下单习惯（用于辅助理解商品名）\n{order_habits}"
+    if gm_order_history:
+        sys_prompt += f"\n\n# 该客户的观麦历史订单记录（参考用）\n{gm_order_history}"
 
     payload = {
         "model": settings.llm_model,
@@ -570,6 +573,7 @@ async def _call_llm_with_image(
     img_bytes: bytes, media_type: str,
     chat_context: str | None = None,
     order_habits: str | None = None,
+    gm_order_history: str | None = None,
     custom_prompt: str | None = None,
 ) -> dict:
     """Call a vision LLM to directly extract order items from an image.
@@ -624,6 +628,8 @@ async def _call_llm_with_image(
         sys_prompt = f"# 当前现实时间（用于日期推算）：{today_str}\n\n" + SYSTEM_PROMPT + "\n\n" + MULTI_GROUP_PROMPT + "\n\n" + IMAGE_TABLE_PROMPT
     if order_habits:
         sys_prompt += f"\n\n# 该客户的历史下单习惯\n{order_habits}"
+    if gm_order_history:
+        sys_prompt += f"\n\n# 该客户的观麦历史订单记录（参考用）\n{gm_order_history}"
 
     payload = {
         "model": model,
@@ -758,9 +764,9 @@ async def parse_order_task(task_id: str) -> None:
             img_bytes = None
             media_type = ""
 
-            # ── Fetch chat context + order habits (once for all paths) ────
+            # ── Fetch chat context + order habits + GM history (once for all paths) ────
             from app.services.context_service import build_context, save_message
-            chat_ctx_str, habits_str = await build_context(
+            chat_ctx_str, habits_str, gm_history_str = await build_context(
                 db, task.group_id, task.user_id
             )
 
@@ -864,6 +870,7 @@ async def parse_order_task(task_id: str) -> None:
                     img_bytes, media_type,
                     chat_context=chat_ctx_str,
                     order_habits=habits_str,
+                    gm_order_history=gm_history_str,
                 )
             elif task.message_type == "text" or (task.message_type == "image" and not use_vision_fallback):
                 if task.message_type == "text":
@@ -878,6 +885,7 @@ async def parse_order_task(task_id: str) -> None:
                         text_to_parse,
                         chat_context=chat_ctx_str,
                         order_habits=habits_str,
+                        gm_order_history=gm_history_str,
                     )
                 # else: image + PaddleOCR path already set llm_result above
             

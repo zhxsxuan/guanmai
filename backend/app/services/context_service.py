@@ -82,8 +82,7 @@ async def get_order_habits(
                 OrderTask.group_id == group_id,
                 OrderTask.status.in_([
                     TaskStatus.DONE,
-                    TaskStatus.SUBMITTED,
-                    TaskStatus.REVIEWING,
+                    TaskStatus.PENDING,
                 ]),
                 OrderTask.created_at >= cutoff,
             )
@@ -141,15 +140,101 @@ def format_order_habits(habits: list[dict]) -> str:
     return "\n".join(lines)
 
 
+# ── Guanmai order history (on-demand + Redis cache) ──────────────────
+
+async def get_gm_order_history(
+    gm_client,
+    customer_id: str | None = None,
+    days: int = 30,
+) -> list[dict]:
+    """Fetch recent orders from Guanmai API with Redis caching.
+
+    Cache key: gm_orders:{customer_id or 'all'}
+    Cache TTL: 2 hours
+    """
+    import json as _json
+
+    cache_key = f"gm_orders:{customer_id or 'all'}"
+
+    # Try Redis cache first
+    try:
+        import redis.asyncio as aioredis
+        from app.config import settings
+
+        r = aioredis.from_url(settings.redis_url, decode_responses=True)
+        cached = await r.get(cache_key)
+        if cached:
+            logger.info("Cache hit for %s", cache_key)
+            await r.aclose()
+            return _json.loads(cached)
+        await r.aclose()
+    except Exception as e:
+        logger.warning("Redis cache read failed: %s", e)
+
+    # Fetch from Guanmai API
+    orders = await gm_client.get_customer_recent_orders(
+        customer_id=customer_id,
+        days=days,
+    )
+
+    # Store in Redis cache
+    if orders:
+        try:
+            import redis.asyncio as aioredis
+            from app.config import settings
+
+            r = aioredis.from_url(settings.redis_url, decode_responses=True)
+            await r.setex(cache_key, 7200, _json.dumps(orders, ensure_ascii=False))
+            await r.aclose()
+            logger.info("Cached %d orders for %s", len(orders), cache_key)
+        except Exception as e:
+            logger.warning("Redis cache write failed: %s", e)
+
+    return orders
+
+
+def format_gm_order_history(orders: list[dict]) -> str:
+    """Format Guanmai order history into LLM-readable text."""
+    if not orders:
+        return ""
+    lines = []
+    for order in orders[:30]:  # Limit to 30 most recent
+        date = order.get("receive_date", "")
+        customer = order.get("customer_name", "")
+        total = order.get("total_price")
+        remark = order.get("remark", "")
+
+        parts = []
+        if date:
+            parts.append(date)
+        if customer:
+            parts.append(customer)
+        if total:
+            try:
+                parts.append(f"¥{float(total):.0f}")
+            except (ValueError, TypeError):
+                pass
+        header = " | ".join(parts)
+        if remark:
+            lines.append(f"  [{header}] 备注: {remark[:50]}")
+        else:
+            lines.append(f"  [{header}]")
+    return "\n".join(lines)
+
+
+# ── Build full context ───────────────────────────────────────────────
+
 async def build_context(
     db: AsyncSession,
     group_id: str,
     user_id: str,
-) -> tuple[str | None, str | None]:
+    gm_client=None,
+    customer_id: str | None = None,
+) -> tuple[str | None, str | None, str | None]:
     """Build full context for LLM injection.
 
-    Returns (chat_context_str, order_habits_str).
-    Either may be None if no data is available.
+    Returns (chat_context_str, order_habits_str, gm_history_str).
+    Any may be None if no data is available.
     """
     chat_history = await get_recent_chat(db, group_id, user_id)
     chat_str = format_chat_history(chat_history) or None
@@ -157,12 +242,25 @@ async def build_context(
     habits = await get_order_habits(db, group_id)
     habits_str = format_order_habits(habits) or None
 
+    # Fetch Guanmai order history (on-demand)
+    gm_history_str = None
+    if gm_client:
+        try:
+            gm_orders = await get_gm_order_history(
+                gm_client, customer_id=customer_id, days=30,
+            )
+            gm_history_str = format_gm_order_history(gm_orders) or None
+        except Exception as e:
+            logger.warning("Failed to fetch GM order history: %s", e)
+
     if chat_str:
         logger.info("Built context: %d chat messages for %s/%s", len(chat_history), group_id, user_id)
     if habits_str:
         logger.info("Built context: %d order habits for group %s", len(habits), group_id)
+    if gm_history_str:
+        logger.info("Built context: GM order history for customer %s", customer_id or "all")
 
-    return chat_str, habits_str
+    return chat_str, habits_str, gm_history_str
 
 
 # ── Active order queries ──────────────────────────────────────────────
@@ -183,7 +281,7 @@ async def get_active_order(
             and_(
                 OrderTask.group_id == group_id,
                 OrderTask.user_id == user_id,
-                OrderTask.status == TaskStatus.REVIEWING,
+                OrderTask.status == TaskStatus.PENDING,
                 OrderTask.created_at >= cutoff,
             )
         )

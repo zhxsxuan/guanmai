@@ -9,7 +9,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, func, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import get_current_user
 from app.database import get_db
+from app.models.merchant import User
 from app.models.sku import SKUCache
 from app.services.sku_service import SKUMatcher, load_sku_catalog, match_items
 
@@ -76,12 +78,13 @@ class SyncResult(BaseModel):
 @router.get("/gm-customers")
 async def list_gm_customers(
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Fetch customer list from Guanmai and show local sync/binding status."""
-    from app.services.guanmai_client import get_guanmai_client
+    from app.services.guanmai_client import get_guanmai_client_for_merchant
     from app.models.merchant import GroupBinding
 
-    client = get_guanmai_client()
+    client = get_guanmai_client_for_merchant(current_user.merchant)
     if not client.is_configured:
         raise HTTPException(400, "Guanmai API credentials not configured")
 
@@ -125,10 +128,13 @@ async def list_gm_customers(
 @router.get("/customers")
 async def list_sku_customers(
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    """List distinct customer IDs that have SKUs in cache."""
+    """List distinct customer IDs that have SKUs in cache (scoped by merchant)."""
+    mid = current_user.merchant_id
     result = await db.execute(
         select(SKUCache.gm_customer_id)
+        .where(SKUCache.merchant_id == mid)
         .where(SKUCache.gm_customer_id.isnot(None))
         .where(SKUCache.gm_customer_id != "")
         .distinct()
@@ -136,9 +142,9 @@ async def list_sku_customers(
     )
     customer_ids = [row[0] for row in result.fetchall()]
 
-    # Also count SKUs per customer
     count_result = await db.execute(
         select(SKUCache.gm_customer_id, func.count(SKUCache.id))
+        .where(SKUCache.merchant_id == mid)
         .where(SKUCache.gm_customer_id.isnot(None))
         .where(SKUCache.gm_customer_id != "")
         .group_by(SKUCache.gm_customer_id)
@@ -146,9 +152,9 @@ async def list_sku_customers(
     )
     counts = {row[0]: row[1] for row in count_result.fetchall()}
 
-    # Count unassigned SKUs (no customer_id)
     unassigned_result = await db.execute(
         select(func.count(SKUCache.id))
+        .where(SKUCache.merchant_id == mid)
         .where(
             (SKUCache.gm_customer_id.is_(None)) | (SKUCache.gm_customer_id == "")
         )
@@ -168,10 +174,12 @@ async def list_sku_customers(
 async def list_sku_salemenus(
     customer_id: str = Query(..., description="客户 ID 过滤"),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    """List distinct salemenu IDs for a specific customer."""
+    """List distinct salemenu IDs for a specific customer (scoped by merchant)."""
     query = (
         select(SKUCache.salemenu_id, func.count(SKUCache.id))
+        .where(SKUCache.merchant_id == current_user.merchant_id)
         .where(SKUCache.gm_customer_id == customer_id)
         .where(SKUCache.salemenu_id.isnot(None))
         .where(SKUCache.salemenu_id != "")
@@ -195,10 +203,12 @@ async def list_skus(
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    """List SKUs from local cache, with optional search, customer, and salemenu filter."""
-    query = select(SKUCache)
-    count_query = select(func.count(SKUCache.id))
+    """List SKUs from local cache (scoped by merchant)."""
+    mid = current_user.merchant_id
+    query = select(SKUCache).where(SKUCache.merchant_id == mid)
+    count_query = select(func.count(SKUCache.id)).where(SKUCache.merchant_id == mid)
 
     if active_only:
         query = query.where(SKUCache.is_active.is_(True))
@@ -254,18 +264,19 @@ async def match_names(
 @router.post("/sync", response_model=SyncResult)
 async def sync_from_guanmai(
     customer_id: str = Query("", description="观麦客户 ID (sid); 留空=全局同步"),
+    current_user: User = Depends(get_current_user),
 ):
     """Sync SKU catalog from Guanmai OpenAPI.
 
     If customer_id is provided, only syncs SKUs from that customer's
     price list and tags them with gm_customer_id for scoped matching.
     """
-    from app.services.guanmai_client import get_guanmai_client
+    from app.services.guanmai_client import get_guanmai_client_for_merchant
     from datetime import datetime, timezone
     from sqlalchemy.dialects.postgresql import insert as pg_insert
     from app.database import async_session_factory
 
-    client = get_guanmai_client()
+    client = get_guanmai_client_for_merchant(current_user.merchant)
     if not client.is_configured:
         raise HTTPException(400, "Guanmai API credentials not configured (GM_APPID / GM_SECRET)")
 
@@ -301,6 +312,7 @@ async def sync_from_guanmai(
             "gm_sku_id": gm_id,
             "name": name,
             "aliases": [],
+            "merchant_id": current_user.merchant_id,
             "gm_customer_id": customer_id or "",
             "spu_id": str(gm.get("spu_id", "")) or None,
             "std_unit": gm.get("std_unit_name") or None,
@@ -326,13 +338,14 @@ async def sync_from_guanmai(
 
     # Phase 3: Batch upsert with a fresh DB session
     db_batch_size = 200
+    conflict_keys = ["gm_sku_id", "gm_customer_id", "merchant_id"]
     async with async_session_factory() as db:
         for i in range(0, len(rows), db_batch_size):
             batch = rows[i:i + db_batch_size]
             stmt = pg_insert(SKUCache).values(batch)
             stmt = stmt.on_conflict_do_update(
-                index_elements=["gm_sku_id", "gm_customer_id"],
-                set_={col: stmt.excluded[col] for col in batch[0] if col not in ("gm_sku_id", "gm_customer_id")},
+                index_elements=conflict_keys,
+                set_={col: stmt.excluded[col] for col in batch[0] if col not in conflict_keys},
             )
             await db.execute(stmt)
             if (i + db_batch_size) % 1000 < db_batch_size:

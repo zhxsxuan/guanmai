@@ -2,23 +2,21 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { App, Button, Card, Col, Row, Select, Space, Statistic, Table, Tag, Typography } from 'antd';
-import { EyeOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import { App, Button, Card, Col, DatePicker, Row, Select, Space, Statistic, Table, Tag, Typography } from 'antd';
+import { EyeOutlined, ReloadOutlined, SearchOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 
 import type { OrderTask, TaskListResponse } from '@/types';
 import { TaskStatus } from '@/types';
-import { fetchQuota, fetchTasks } from '@/services/api';
+import { fetchQuota, fetchTasks, fetchGroupBindings } from '@/services/api';
+import type { GroupBindingInfo } from '@/types/auth';
 
 const { Title } = Typography;
+const { RangePicker } = DatePicker;
 
 const STATUS_TAG_CONFIG: Record<TaskStatus, { color: string; label: string }> = {
-    [TaskStatus.PENDING]: { color: 'gold', label: '待审核' },
-    [TaskStatus.PENDING_MANUAL_SKU]: { color: 'purple', label: '待补商品' },
-    [TaskStatus.PENDING_MANUAL_STORE]: { color: 'magenta', label: '待补门店映射' },
-    [TaskStatus.REVIEWING]: { color: 'blue', label: '审核中' },
-    [TaskStatus.SUBMITTED]: { color: 'cyan', label: '已提交' },
+    [TaskStatus.PENDING]: { color: 'gold', label: '待处理' },
     [TaskStatus.DONE]: { color: 'green', label: '已完成' },
     [TaskStatus.FAILED]: { color: 'red', label: '失败' },
 };
@@ -36,16 +34,28 @@ export default function TaskListPage() {
 
     const [data, setData] = useState<TaskListResponse | null>(null);
     const [loading, setLoading] = useState(false);
-    const [statusFilter, setStatusFilter] = useState<TaskStatus | undefined>();
     const [page, setPage] = useState(1);
-    const [quotaUsed, setQuotaUsed] = useState<number | null>(null);
+    const [availableQuota, setAvailableQuota] = useState<number | null>(null);
     const pageSize = 20;
+
+    // Filter states
+    const [statusFilter, setStatusFilter] = useState<TaskStatus | undefined>();
+    const [dateRange, setDateRange] = useState<[dayjs.Dayjs, dayjs.Dayjs] | null>(null);
+    const [receiveDate, setReceiveDate] = useState<dayjs.Dayjs | null>(null);
+    const [groupFilter, setGroupFilter] = useState<string | undefined>();
+
+    // Group binding options for the group filter dropdown
+    const [groupOptions, setGroupOptions] = useState<{ label: string; value: string }[]>([]);
 
     const loadTasks = useCallback(async () => {
         setLoading(true);
         try {
             const result = await fetchTasks({
                 status: statusFilter,
+                created_after: dateRange?.[0]?.startOf('day').toISOString(),
+                created_before: dateRange?.[1]?.endOf('day').toISOString(),
+                receive_date: receiveDate?.format('YYYY-MM-DD'),
+                group_id: groupFilter,
                 page,
                 page_size: pageSize,
             });
@@ -55,15 +65,37 @@ export default function TaskListPage() {
         } finally {
             setLoading(false);
         }
-    }, [message, page, statusFilter]);
+    }, [message, page, statusFilter, dateRange, receiveDate, groupFilter]);
 
     useEffect(() => {
         void loadTasks();
     }, [loadTasks]);
 
     useEffect(() => {
-        fetchQuota().then(q => setQuotaUsed(q.used)).catch(() => { });
+        fetchQuota().then(q => setAvailableQuota(q.available_quota)).catch(() => { });
     }, []);
+
+    // Load group bindings for the filter dropdown
+    useEffect(() => {
+        fetchGroupBindings()
+            .then((bindings: GroupBindingInfo[]) => {
+                setGroupOptions(
+                    bindings.map(b => ({
+                        label: b.wx_group_name || b.wx_group_id,
+                        value: b.wx_group_id,
+                    }))
+                );
+            })
+            .catch(() => { });
+    }, []);
+
+    const handleResetFilters = () => {
+        setStatusFilter(undefined);
+        setDateRange(null);
+        setReceiveDate(null);
+        setGroupFilter(undefined);
+        setPage(1);
+    };
 
     const columns: ColumnsType<OrderTask> = [
         {
@@ -83,7 +115,17 @@ export default function TaskListPage() {
             width: 100,
             render: (type: string) => <Tag>{type === 'image' ? '图片' : '文本'}</Tag>,
         },
-        { title: '群ID', dataIndex: 'group_id', key: 'group_id', width: 180, ellipsis: true },
+        {
+            title: '接单群',
+            dataIndex: 'group_id',
+            key: 'group_id',
+            width: 180,
+            ellipsis: true,
+            render: (gid: string) => {
+                const match = groupOptions.find(g => g.value === gid);
+                return match ? match.label : gid;
+            },
+        },
         { title: '原文', dataIndex: 'raw_text', key: 'raw_text', ellipsis: true },
         {
             title: '识别商品数',
@@ -120,41 +162,93 @@ export default function TaskListPage() {
 
     return (
         <div>
-            {quotaUsed !== null && (
+            {availableQuota !== null && (
                 <Row gutter={16} style={{ marginBottom: 16 }}>
                     <Col span={8}>
                         <Card size="small">
                             <Statistic
-                                title="AI 订单条目消耗"
-                                value={quotaUsed}
-                                prefix={<ThunderboltOutlined style={{ color: '#faad14' }} />}
+                                title="剩余录单额度"
+                                value={availableQuota}
+                                prefix={<ThunderboltOutlined style={{ color: availableQuota > 0 ? '#52c41a' : '#ff4d4f' }} />}
                                 suffix="条"
+                                valueStyle={{ color: availableQuota > 0 ? '#52c41a' : '#ff4d4f' }}
                             />
                         </Card>
                     </Col>
                 </Row>
             )}
 
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                 <Title level={3} style={{ margin: 0 }}>审核任务列表</Title>
-                <Space>
-                    <Select
-                        placeholder='按状态筛选'
-                        allowClear
-                        style={{ width: 180 }}
-                        value={statusFilter}
-                        onChange={(v: TaskStatus | undefined) => {
-                            setStatusFilter(v);
-                            setPage(1);
-                        }}
-                        options={Object.entries(STATUS_TAG_CONFIG).map(([value, cfg]) => ({ value, label: cfg.label }))}
-                    />
-                    <Button icon={<ReloadOutlined />} onClick={() => void loadTasks()}>刷新</Button>
-                </Space>
+                <Button icon={<ReloadOutlined />} onClick={() => void loadTasks()}>刷新</Button>
             </div>
 
+            {/* Filter bar */}
+            <Card size="small" style={{ marginBottom: 16 }}>
+                <Space wrap size="middle">
+                    <Space size={4}>
+                        <span style={{ fontSize: 13, color: '#666' }}>状态:</span>
+                        <Select
+                            placeholder='全部状态'
+                            allowClear
+                            style={{ width: 140 }}
+                            value={statusFilter}
+                            onChange={(v: TaskStatus | undefined) => {
+                                setStatusFilter(v);
+                                setPage(1);
+                            }}
+                            options={Object.entries(STATUS_TAG_CONFIG).map(([value, cfg]) => ({ value, label: cfg.label }))}
+                        />
+                    </Space>
+
+                    <Space size={4}>
+                        <span style={{ fontSize: 13, color: '#666' }}>下单日期:</span>
+                        <RangePicker
+                            size="middle"
+                            value={dateRange}
+                            onChange={(dates) => {
+                                setDateRange(dates as [dayjs.Dayjs, dayjs.Dayjs] | null);
+                                setPage(1);
+                            }}
+                            style={{ width: 240 }}
+                        />
+                    </Space>
+
+                    <Space size={4}>
+                        <span style={{ fontSize: 13, color: '#666' }}>配送日期:</span>
+                        <DatePicker
+                            value={receiveDate}
+                            onChange={(d) => {
+                                setReceiveDate(d);
+                                setPage(1);
+                            }}
+                            placeholder="选择配送日期"
+                            style={{ width: 140 }}
+                        />
+                    </Space>
+
+                    <Space size={4}>
+                        <span style={{ fontSize: 13, color: '#666' }}>接单群:</span>
+                        <Select
+                            placeholder='全部群组'
+                            allowClear
+                            showSearch
+                            optionFilterProp="label"
+                            style={{ width: 180 }}
+                            value={groupFilter}
+                            onChange={(v: string | undefined) => {
+                                setGroupFilter(v);
+                                setPage(1);
+                            }}
+                            options={groupOptions}
+                        />
+                    </Space>
+
+                    <Button onClick={handleResetFilters}>重置</Button>
+                </Space>
+            </Card>
+
             <Table<OrderTask>
-                style={{ marginTop: 16 }}
                 columns={columns}
                 dataSource={data?.items ?? []}
                 rowKey='id'

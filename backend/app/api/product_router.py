@@ -6,8 +6,10 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import get_current_user
 from app.database import get_db
-from app.services.guanmai_client import get_guanmai_client
+from app.models.merchant import User
+from app.services.guanmai_client import get_guanmai_client_for_merchant
 from app.services.sku_service import upsert_manual_sku
 
 logger = logging.getLogger(__name__)
@@ -16,10 +18,13 @@ router = APIRouter(prefix="/product", tags=["Product"])
 
 
 @router.get("/salemenus")
-async def list_salemenus(offset: int = 0, limit: int = 100) -> dict[str, list[dict[str, str]]]:
+async def list_salemenus(
+    offset: int = 0, limit: int = 100,
+    current_user: User = Depends(get_current_user),
+) -> dict[str, list[dict[str, str]]]:
     """List available sale menus and normalize shape for frontend."""
     try:
-        client = get_guanmai_client()
+        client = get_guanmai_client_for_merchant(current_user.merchant)
         if not client.is_configured:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -29,38 +34,53 @@ async def list_salemenus(offset: int = 0, limit: int = 100) -> dict[str, list[di
         menus = await client.list_salemenus(offset=offset, limit=limit)
 
         normalized: list[dict[str, str]] = []
-        for menu in menus:
-            menu_id = str(
-                menu.get("id")
-                or menu.get("salemenu_id")
-                or menu.get("menu_id")
-                or ""
+        for m in menus:
+            sid = str(
+                m.get("salemenu_id") or m.get("id") or ""
             ).strip()
-            if not menu_id:
+            if not sid:
                 continue
-
-            menu_name = str(
-                menu.get("name")
-                or menu.get("salemenu_name")
-                or menu.get("menu_name")
-                or menu.get("title")
-                or menu_id
+            name = str(
+                m.get("salemenu_name") or m.get("name") or sid
             ).strip()
-            normalized.append({"id": menu_id, "name": menu_name})
+            normalized.append({"id": sid, "name": name})
 
         return {"data": normalized}
+    except HTTPException:
+        raise
     except Exception as exc:
-        logger.exception("Failed to fetch sale menus")
+        logger.exception("Failed to fetch salemenus")
         raise HTTPException(status_code=500, detail=str(exc))
 
 
 @router.get("/categories")
-async def list_categories(level: int = 1) -> dict[str, list[dict]]:
-    """List Guanmai product categories."""
+async def list_categories(
+    current_user: User = Depends(get_current_user),
+) -> dict[str, list[dict]]:
+    """List Guanmai product categories (品类/pinlei)."""
     try:
-        client = get_guanmai_client()
-        categories = await client.list_categories(level=level)
-        return {"data": categories}
+        client = get_guanmai_client_for_merchant(current_user.merchant)
+        raw = await client.list_categories()
+
+        normalized: list[dict] = []
+        for item in raw:
+            pinlei_id = str(
+                item.get("id")
+                or item.get("pinlei_id")
+                or ""
+            ).strip()
+            if not pinlei_id:
+                continue
+            name = str(
+                item.get("name")
+                or item.get("pinlei_name")
+                or pinlei_id
+            ).strip()
+            normalized.append({"id": pinlei_id, "name": name})
+
+        return {"data": normalized}
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.exception("Failed to fetch product categories")
         raise HTTPException(status_code=500, detail=str(exc))
@@ -82,16 +102,21 @@ class SkuCreateRequest(BaseModel):
 
 
 @router.post("/spu")
-async def create_spu(req: SpuCreateRequest) -> dict[str, str]:
+async def create_spu(
+    req: SpuCreateRequest,
+    current_user: User = Depends(get_current_user),
+) -> dict[str, str]:
     """Create a new SPU in Guanmai."""
     try:
-        client = get_guanmai_client()
+        client = get_guanmai_client_for_merchant(current_user.merchant)
         spu_id = await client.create_spu(
             spu_name=req.spu_name,
             std_unit_name=req.std_unit_name,
             pinlei_id=req.pinlei_id,
         )
         return {"spu_id": spu_id, "message": "SPU created successfully"}
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.exception("Failed to create SPU")
         raise HTTPException(status_code=500, detail=str(exc))
@@ -101,10 +126,11 @@ async def create_spu(req: SpuCreateRequest) -> dict[str, str]:
 async def create_sku(
     req: SkuCreateRequest,
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, str]:
     """Create a new SKU and add it to the specified salemenu."""
     try:
-        client = get_guanmai_client()
+        client = get_guanmai_client_for_merchant(current_user.merchant)
 
         spu_id = req.spu_id
         if not spu_id:

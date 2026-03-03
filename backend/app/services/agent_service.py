@@ -695,7 +695,7 @@ async def _handle_create_order(
         message_type="text",
         raw_text=content,
         ai_result_json=ai_result,
-        status=TaskStatus.REVIEWING,
+        status=TaskStatus.PENDING,
     )
     task.updated_at = datetime.now(timezone.utc)
     db.add(task)

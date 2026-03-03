@@ -93,8 +93,9 @@ class GmSsoRequest(BaseModel):
 
 
 class QuotaInfo(BaseModel):
-    used: int = Field(0, description="已使用条目数")
-    total: int = Field(1000, description="总条目数")
+    available_quota: int = Field(0, description="剩余可用额度")
+    is_active: bool = Field(True, description="是否已开通")
+    name: str = Field("", description="租户名称")
 
 
 class GmSsoResponse(BaseModel):
@@ -112,6 +113,8 @@ class AdminMerchantRead(BaseModel):
     name: str
     gm_station_id: str | None = None
     gm_group_id: str | None = None
+    gm_appid: str | None = None
+    gm_secret: str | None = None
     quota_used: int
     total_quota: int
     is_active: bool
@@ -124,12 +127,16 @@ class AdminMerchantCreate(BaseModel):
     name: str = Field(..., min_length=2, max_length=255)
     gm_station_id: str | None = None
     gm_group_id: str | None = None
+    gm_appid: str | None = None
+    gm_secret: str | None = None
     total_quota: int = 1000
 
 
 class AdminMerchantUpdate(BaseModel):
     name: str | None = None
     gm_station_id: str | None = None
+    gm_appid: str | None = None
+    gm_secret: str | None = None
     total_quota: int | None = None
     is_active: bool | None = None
 

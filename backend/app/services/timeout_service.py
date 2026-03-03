@@ -40,8 +40,8 @@ async def _auto_confirm_countdown(
                 logger.info("Auto-confirm aborted: task %s no longer exists", task_id)
                 return
                 
-            if task.status != TaskStatus.REVIEWING:
-                logger.info("Auto-confirm aborted: task %s status is %s (not REVIEWING)", task_id, task.status)
+            if task.status != TaskStatus.PENDING:
+                logger.info("Auto-confirm aborted: task %s status is %s (not PENDING)", task_id, task.status)
                 return
                 
             # Check if it was updated during our sleep (debounce logic)

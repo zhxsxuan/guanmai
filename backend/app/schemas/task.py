@@ -68,10 +68,6 @@ class HumanEditResult(BaseModel):
 
 class TaskStatusEnum(str, Enum):
     PENDING = "pending"
-    PENDING_MANUAL_SKU = "pending_manual_sku"
-    PENDING_MANUAL_STORE = "pending_manual_store"
-    REVIEWING = "reviewing"
-    SUBMITTED = "submitted"
     DONE = "done"
     FAILED = "failed"
 

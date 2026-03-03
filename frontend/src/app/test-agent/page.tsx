@@ -46,10 +46,6 @@ const { TextArea } = Input;
 
 const STATUS_COLOR: Record<string, string> = {
     pending: 'gold',
-    pending_manual_sku: 'purple',
-    pending_manual_store: 'magenta',
-    reviewing: 'blue',
-    submitted: 'cyan',
     done: 'green',
     failed: 'red',
 };
@@ -246,7 +242,7 @@ export default function TestAgentPage() {
             </Paragraph>
             <Paragraph type="secondary">
                 For your timeout flow: complete 2 rounds, then keep silent for 40 seconds.
-                A new <Text code>reviewing</Text> task should appear automatically.
+                A new <Text code>pending</Text> task should appear automatically.
             </Paragraph>
 
             <Card size="small" style={{ marginBottom: 16 }}>

@@ -58,6 +58,44 @@ class TaskService:
     def __init__(self, db: AsyncSession, merchant_id: UUID) -> None:
         self.db = db
         self.merchant_id = merchant_id
+        self._gm_client = None  # Lazily resolved per-merchant client
+
+    async def _get_gm_client(self):
+        """Get per-merchant GuanmaiClient, resolved lazily."""
+        if self._gm_client is None:
+            from app.services.guanmai_client import get_guanmai_client_for_merchant
+            from app.models.merchant import Merchant
+            result = await self.db.execute(
+                select(Merchant).where(Merchant.id == self.merchant_id)
+            )
+            merchant = result.scalar_one_or_none()
+            self._gm_client = get_guanmai_client_for_merchant(merchant)
+        return self._gm_client
+
+    async def _consume_quota_local(self, item_count: int) -> None:
+        """Check and consume local quota atomically.
+
+        Each product line costs 1 quota unit.
+        Raises RuntimeError if insufficient quota.
+        """
+        from app.models.merchant import Merchant
+        result = await self.db.execute(
+            select(Merchant)
+            .where(Merchant.id == self.merchant_id)
+            .with_for_update()
+        )
+        merchant = result.scalar_one_or_none()
+        if merchant is None:
+            raise RuntimeError("商户不存在")
+
+        remaining = merchant.total_quota - merchant.quota_used
+        if remaining < item_count:
+            raise RuntimeError(
+                f"录单额度不足: 剩余 {remaining}, 本次需要 {item_count}。"
+                f"请联系管理员增加额度。"
+            )
+        merchant.quota_used += item_count
+        await self.db.flush()
 
     async def get_stats(self) -> dict[str, int]:
         result = await self.db.execute(
@@ -68,25 +106,92 @@ class TaskService:
         counts = {row[0].value: row[1] for row in result.all()}
         return {
             "pending": counts.get("pending", 0),
-            "reviewing": counts.get("reviewing", 0),
-            "submitted": counts.get("submitted", 0),
             "done": counts.get("done", 0),
             "failed": counts.get("failed", 0),
         }
+
+    async def _get_reviewer_allowed_groups(self, user_id: UUID) -> list[str] | None:
+        """Get list of group_ids this reviewer is allowed to see.
+
+        Returns None if the user has access to ALL groups (no restrictions).
+        Returns a list of wx_group_ids if restrictions apply.
+        """
+        from app.models.merchant import GroupBinding
+
+        result = await self.db.execute(
+            select(GroupBinding).where(GroupBinding.merchant_id == self.merchant_id)
+        )
+        bindings = list(result.scalars().all())
+
+        if not bindings:
+            return None  # No bindings configured → show all
+
+        allowed_groups: list[str] = []
+        has_any_restriction = False
+
+        for binding in bindings:
+            reviewer_ids = binding.reviewer_user_ids or []
+            if not reviewer_ids:
+                # No restriction on this group → everyone can see
+                allowed_groups.append(binding.wx_group_id)
+            else:
+                has_any_restriction = True
+                if str(user_id) in [str(rid) for rid in reviewer_ids]:
+                    allowed_groups.append(binding.wx_group_id)
+
+        if not has_any_restriction:
+            return None  # No restrictions configured on any group
+
+        return allowed_groups
 
     async def list_tasks(
         self,
         *,
         status: TaskStatus | None = None,
+        created_after: datetime | None = None,
+        created_before: datetime | None = None,
+        receive_date: str | None = None,
+        group_id: str | None = None,
+        reviewer_user_id: UUID | None = None,
         page: int = 1,
         page_size: int = 20,
     ) -> tuple[list[OrderTask], int]:
         query = select(OrderTask).where(OrderTask.merchant_id == self.merchant_id)
         count_query = select(func.count(OrderTask.id)).where(OrderTask.merchant_id == self.merchant_id)
 
+        # Permission isolation: operator only sees their assigned groups
+        if reviewer_user_id is not None:
+            allowed = await self._get_reviewer_allowed_groups(reviewer_user_id)
+            if allowed is not None:
+                query = query.where(OrderTask.group_id.in_(allowed))
+                count_query = count_query.where(OrderTask.group_id.in_(allowed))
+
+        # Status filter
         if status is not None:
             query = query.where(OrderTask.status == status)
             count_query = count_query.where(OrderTask.status == status)
+
+        # Created date range filter
+        if created_after is not None:
+            query = query.where(OrderTask.created_at >= created_after)
+            count_query = count_query.where(OrderTask.created_at >= created_after)
+        if created_before is not None:
+            query = query.where(OrderTask.created_at <= created_before)
+            count_query = count_query.where(OrderTask.created_at <= created_before)
+
+        # Receive date filter (from ai_result_json->>'receive_date')
+        if receive_date is not None:
+            query = query.where(
+                OrderTask.ai_result_json["receive_date"].astext == receive_date
+            )
+            count_query = count_query.where(
+                OrderTask.ai_result_json["receive_date"].astext == receive_date
+            )
+
+        # Group filter
+        if group_id is not None:
+            query = query.where(OrderTask.group_id == group_id)
+            count_query = count_query.where(OrderTask.group_id == group_id)
 
         total_result = await self.db.execute(count_query)
         total = total_result.scalar_one()
@@ -149,9 +254,7 @@ class TaskService:
         remark: str | None = None,
     ) -> tuple[str | None, bool]:
         """Create/append one Guanmai order for one customer."""
-        from app.services.guanmai_client import get_guanmai_client
-
-        client = get_guanmai_client()
+        client = await self._get_gm_client()
         active_orders = await client.list_active_orders(
             customer_id=customer_id,
             start_date=target_date,
@@ -259,7 +362,7 @@ class TaskService:
         receive_end = data.receive_end_time
 
         try:
-            client = get_guanmai_client()
+            client = await self._get_gm_client()
             if not client.is_configured:
                 task.status = TaskStatus.FAILED
                 task.error_message = "观麦 API 未配置 (GM_APPID / GM_SECRET)"
@@ -267,20 +370,22 @@ class TaskService:
                 await self.db.refresh(task)
                 return task
 
-            # ── Pre-validation: cutoff time + stock + default time ──
+            # ── Pre-validation: cutoff time + default time ──
             pre_check = ValidationResult()
             pre_warnings: list[str] = []
-            try:
-                service_times = await client.list_service_times()
-                active_st = service_times[0] if service_times else None
 
-                if active_st:
-                    # 1) Cutoff time check
-                    cutoff = check_cutoff_time(active_st)
-                    pre_check.merge(cutoff)
+            # Only fetch service_times if we need default receive times
+            if not receive_begin or not receive_end:
+                try:
+                    service_times = await client.list_service_times()
+                    active_st = service_times[0] if service_times else None
 
-                    # 2) Default receive time if not specified
-                    if not receive_begin or not receive_end:
+                    if active_st:
+                        # 1) Cutoff time check
+                        cutoff = check_cutoff_time(active_st)
+                        pre_check.merge(cutoff)
+
+                        # 2) Default receive time
                         default_begin, default_end = compute_default_receive_time(
                             active_st, target_date=fallback_date,
                         )
@@ -290,45 +395,12 @@ class TaskService:
                             "Using default receive time: %s ~ %s",
                             receive_begin, receive_end,
                         )
-
-                # 3) Stock pre-check (warning only)
-                default_customer = binding.gm_customer_id if binding else None
-                if default_customer:
-                    try:
-                        all_skus = await client.list_all_customer_skus(default_customer)
-                        sku_map = {str(s.get("sku_id", "")): s for s in all_skus}
-
-                        # Collect all products across all groups
-                        all_products: list[dict] = []
-                        date_groups = data.human_result.date_groups or []
-                        if date_groups:
-                            for g in date_groups:
-                                for item in g.items:
-                                    if item.sku_id:
-                                        all_products.append({
-                                            "sku_id": item.sku_id,
-                                            "count": item.quantity,
-                                        })
-                        else:
-                            for item in data.human_result.items:
-                                if item.sku_id:
-                                    all_products.append({
-                                        "sku_id": item.sku_id,
-                                        "count": item.quantity,
-                                    })
-
-                        if all_products:
-                            stock_result = check_stock(all_products, sku_map)
-                            pre_warnings.extend(stock_result.warnings)
-                    except Exception as e:
-                        logger.warning("Stock pre-check failed (non-fatal): %s", e)
-
-            except Exception as e:
-                logger.warning("Pre-validation failed (non-fatal): %s", e)
+                except Exception as e:
+                    logger.warning("Pre-validation failed (non-fatal): %s", e)
 
             # Block submission if cutoff time error
             if not pre_check.ok:
-                task.status = TaskStatus.REVIEWING
+                task.status = TaskStatus.PENDING
                 task.error_message = " | ".join(pre_check.errors)
                 await self.db.flush()
                 await self.db.refresh(task)
@@ -423,7 +495,7 @@ class TaskService:
 
                 # Handle errors
                 if missing_skus_info:
-                    task.status = TaskStatus.PENDING_MANUAL_SKU
+                    task.status = TaskStatus.PENDING
                     task.error_message = f"缺少商品映射: {'; '.join(missing_skus_info)}"
                     task.openapi_order_id = order_map or task.openapi_order_id
                     await self.db.flush()
@@ -431,7 +503,7 @@ class TaskService:
                     return task
 
                 if missing_stores:
-                    task.status = TaskStatus.PENDING_MANUAL_STORE
+                    task.status = TaskStatus.PENDING
                     task.error_message = (
                         f"以下门店未配置映射: {', '.join(missing_stores)}"
                     )
@@ -445,11 +517,11 @@ class TaskService:
                 # Check if all groups submitted
                 all_submitted = len(order_map) >= len(date_groups)
                 if all_submitted:
-                    task.status = TaskStatus.SUBMITTED
+                    task.status = TaskStatus.DONE
                     task.error_message = None
                 else:
                     submitted_count = len(order_map)
-                    task.status = TaskStatus.REVIEWING
+                    task.status = TaskStatus.PENDING
                     task.error_message = f"已提交 {submitted_count}/{len(date_groups)} 组"
 
                 # Append stock warnings if any
@@ -461,7 +533,7 @@ class TaskService:
                         else warning_text
                     )
 
-                # Increment merchant quota_used
+                # Report quota consumption to Guanmai + local
                 if order_map:
                     items_submitted = sum(
                         len(g.items)
@@ -469,13 +541,24 @@ class TaskService:
                         if f"{g.receive_date or fallback_date}/{(g.store_name or '默认').strip()}" in order_map
                     )
                     if items_submitted > 0:
-                        from app.models.merchant import Merchant
-                        merchant_result = await self.db.execute(
-                            select(Merchant).where(Merchant.id == self.merchant_id)
-                        )
-                        merchant = merchant_result.scalar_one_or_none()
-                        if merchant:
-                            merchant.quota_used = (merchant.quota_used or 0) + items_submitted
+                        # Local quota deduction
+                        await self._consume_quota_local(items_submitted)
+                        # Fire-and-forget quota report per customer
+                        gm = await self._get_gm_client()
+                        # Collect unique customer_ids that were actually submitted
+                        for _idx, g in groups_to_submit:
+                            gk = f"{g.receive_date or fallback_date}/{(g.store_name or '默认').strip()}"
+                            if gk in order_map:
+                                store_key = (g.store_name or "默认").strip().lower()
+                                cid = normalized_map.get(store_key, default_customer or "")
+                                if cid:
+                                    asyncio.create_task(
+                                        gm.consume_quota(
+                                            customer_id=cid,
+                                            order_count=1,
+                                            order_line_count=len(g.items),
+                                        )
+                                    )
 
                 # Notify
                 submitted_in_this_call = [
@@ -524,7 +607,7 @@ class TaskService:
                             products_list.append({"sku_id": item.sku_id, "count": item.quantity})
 
                     if missing_skus_legacy:
-                        task.status = TaskStatus.PENDING_MANUAL_SKU
+                        task.status = TaskStatus.PENDING
                         task.error_message = (
                             f"门店【{store_name}】缺少商品映射: {', '.join(missing_skus_legacy)}"
                         )
@@ -536,7 +619,7 @@ class TaskService:
                         store_payloads.append((store_name, customer_id, products_list))
 
                 if missing_stores_legacy:
-                    task.status = TaskStatus.PENDING_MANUAL_STORE
+                    task.status = TaskStatus.PENDING
                     task.error_message = (
                         f"以下门店未配置映射: {', '.join(missing_stores_legacy)}"
                     )
@@ -561,8 +644,23 @@ class TaskService:
                         order_map_legacy[store_name] = order_id
 
                 task.openapi_order_id = order_map_legacy
-                task.status = TaskStatus.SUBMITTED
+                task.status = TaskStatus.DONE
                 task.error_message = None
+
+                # Report quota consumption to Guanmai + local
+                total_items_legacy = sum(len(prods) for _, _, prods in store_payloads if _ in order_map_legacy)
+                if total_items_legacy > 0:
+                    await self._consume_quota_local(total_items_legacy)
+                gm = await self._get_gm_client()
+                for store_name, customer_id, prods in store_payloads:
+                    if store_name in order_map_legacy:
+                        asyncio.create_task(
+                            gm.consume_quota(
+                                customer_id=customer_id,
+                                order_count=1,
+                                order_line_count=len(prods),
+                            )
+                        )
 
                 lines = [f"矩阵订单已提交：共 {len(order_map_legacy)} 个门店。"]
                 for s, oid in order_map_legacy.items():
@@ -596,7 +694,7 @@ class TaskService:
                         products_single.append({"sku_id": item.sku_id, "count": item.quantity})
 
                 if missing_skus_single:
-                    task.status = TaskStatus.PENDING_MANUAL_SKU
+                    task.status = TaskStatus.PENDING
                     task.error_message = f"缺少商品映射: {', '.join(missing_skus_single)}"
                     await self.db.flush()
                     await self.db.refresh(task)
@@ -612,8 +710,20 @@ class TaskService:
                 )
 
                 task.openapi_order_id = {"default": actual_order_id} if actual_order_id else {}
-                task.status = TaskStatus.SUBMITTED
+                task.status = TaskStatus.DONE
                 task.error_message = None
+
+                # Report quota consumption to Guanmai + local
+                if actual_order_id and customer_id:
+                    await self._consume_quota_local(len(products_single))
+                    gm = await self._get_gm_client()
+                    asyncio.create_task(
+                        gm.consume_quota(
+                            customer_id=customer_id,
+                            order_count=1,
+                            order_line_count=len(products_single),
+                        )
+                    )
 
                 item_count = len(data.human_result.items)
                 if is_append:
