@@ -69,7 +69,7 @@ deploy-backend:
     APP_NAME: ${BACKEND_PROJECT_NAME}
     APP_PORT: 8000
     PROJECT_NAME: ${BACKEND_PROJECT_NAME}
-    BACKEND_CONFIG_PATCH: "deploy/kubernetes/patch-backend.yaml"
+    BACKEND_CONFIG_PATCH: "patch-backend.yaml"
   before_script:
     - |
       echo "载入后端专用补丁文件"
