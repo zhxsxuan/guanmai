@@ -31,6 +31,14 @@ patches:
         path: /spec/template/spec/imagePullSecrets
         value:
           - name: qcloudregistrykey
+      
+      # 前后端互相访问时走LoadBalancer对应的ClusterIP
+      - op: add
+        path: /spec/template/spec/hostAliases
+        value:
+          - ip: "10.120.242.25"
+            hostnames:
+              - "ai.guanmai.cn"
     target:
       kind: Deployment
   - patch: |-
