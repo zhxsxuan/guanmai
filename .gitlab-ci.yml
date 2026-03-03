@@ -46,13 +46,11 @@ build-frontend:
   image:
     name: bitnami/kubectl:latest
     entrypoint: [ "" ]
-  before_script:
-    - |
-      mkdir -p ~/.kube/
-      echo -e "$GM_K8S_SIDE_KUBECONFIG" > ~/.kube/config
   script:
     - |
       echo "generate yaml"
+      mkdir -p ~/.kube/
+      echo -e "$GM_K8S_SIDE_KUBECONFIG" > ~/.kube/config
       envsubst < deploy/kubernetes/kustomization.template > deploy/kubernetes/kustomization.yaml
       cat deploy/kubernetes/kustomization.yaml     #debug
 
@@ -71,7 +69,11 @@ deploy-backend:
     APP_NAME: ${BACKEND_PROJECT_NAME}
     APP_PORT: 8000
     PROJECT_NAME: ${BACKEND_PROJECT_NAME}
-    BACKEND_CONFIG_PATCH: "patch-backend.yaml"
+    BACKEND_CONFIG_PATCH: "deploy/kubernetes/patch-backend.yaml"
+  before_script:
+    - |
+      echo "载入后端专用补丁文件"
+      sed -i "/patches:/a\- path: ${BACKEND_CONFIG_PATCH}" deploy/kubernetes/kustomization.template
   extends:
     - .deploy_k8s
   rules:

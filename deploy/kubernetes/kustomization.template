@@ -50,9 +50,6 @@ resources:
   - namespace.yaml
   - ingress.yaml
 
-patchesStrategicMerge:
-  - ${BACKEND_CONFIG_PATCH}
-
 images:
   - name: REPO
     newName: ccr.ccs.tencentyun.com/${TEAM}/${PROJECT_NAME}

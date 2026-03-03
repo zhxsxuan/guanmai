@@ -1,8 +1,7 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: order-chatbot-backend
-  namespace: ai-order-chatbot
+  name: example
 spec:
   template:
     spec:
