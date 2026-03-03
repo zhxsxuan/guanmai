@@ -9,7 +9,6 @@ variables:
 
   # ccr镜像已不允许新增命名空间，因此只能继续用backend
   TEAM: back_end
-  TAG_NAME: ${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
   BACKEND_PROJECT_NAME: order-chatbot-backend
   FRONTEND_PROJECT_NAME: order-chatbot-frontend
 
@@ -21,7 +20,7 @@ include:
 
 build-backend:
   variables:
-    DOCKER_TAG: "ccr.ccs.tencentyun.com/${TEAM}/${BACKEND_PROJECT_NAME}:${TAG_NAME}"
+    DOCKER_TAG: "ccr.ccs.tencentyun.com/${TEAM}/${BACKEND_PROJECT_NAME}:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}"
     DOCKER_PATH: "./backend"
   extends:
     - .build_and_push_docker_image_template
@@ -32,7 +31,7 @@ build-backend:
 
 build-frontend:
   variables:
-    DOCKER_TAG: "ccr.ccs.tencentyun.com/${TEAM}/${FRONTEND_PROJECT_NAME}:${TAG_NAME}"
+    DOCKER_TAG: "ccr.ccs.tencentyun.com/${TEAM}/${FRONTEND_PROJECT_NAME}:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}"
     DOCKER_PATH: "./frontend"
     EXTRA_DOCKER_BUILD_ARGS: "--build-arg NEXT_PUBLIC_API_URL=https://ai.guanmai.cn/api/v1"
   extends:
