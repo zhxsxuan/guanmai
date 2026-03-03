@@ -1,0 +1,90 @@
+stages:
+  - pre-build
+  - build
+  - pre-deploy
+  - deploy
+
+variables:
+  REGISTRY: 'ccr.ccs.tencentyun.com'
+
+  # ccr镜像已不允许新增命名空间，因此只能继续用backend
+  TEAM: back_end
+  TAG_NAME: {CI_COMMIT_BRANCH}-{CI_COMMIT_SHORT_SHA}
+  BACKEND_PROJECT_NAME: order-chatbot-backend
+  FRONTEND_PROJECT_NAME: order-chatbot-frontend
+
+include:
+  - project: back_end/gitlab_ci_templates
+    file: build_docker_image_template.yaml
+    ref: master
+
+
+build-backend:
+  variables:
+    DOCKER_TAG: "ccr.ccs.tencentyun.com/${TEAM}/${BACKEND_PROJECT_NAME}:${TAG_NAME}"
+    DOCKER_PATH: "./backend"
+  extends:
+    - .build_and_push_docker_image_template
+  rules:
+    - changes:
+        - backend/**/*
+
+
+build-frontend:
+  variables:
+    DOCKER_TAG: "ccr.ccs.tencentyun.com/${TEAM}/${FRONTEND_PROJECT_NAME}:${TAG_NAME}"
+    DOCKER_PATH: "./frontend"
+    EXTRA_DOCKER_BUILD_ARGS: "--build-arg NEXT_PUBLIC_API_URL=https://ai.guanmai.cn/api/v1"
+  extends:
+    - .build_and_push_docker_image_template
+  rules:
+    - changes:
+        - frontend/**/*
+
+
+.deploy_k8s:
+  stage: deploy
+  image:
+    name: bitnami/kubectl:latest
+    entrypoint: [ "" ]
+  before_script:
+    - |
+      mkdir -p ~/.kube/
+      echo -e "$GM_K8S_SIDE_KUBECONFIG" > ~/.kube/config
+  script:
+    - |
+      echo "generate yaml"
+      envsubst < deploy/kubernetes/kustomization.template > deploy/kubernetes/kustomization.yaml
+      cat deploy/kubernetes/kustomization.yaml     #debug
+
+    - |
+      echo "本次更新内容为"
+      kubectl diff -k deploy/kubernetes/ || true
+
+    - |
+      echo "开始更新环境资源"
+      # kubectl apply -k deploy/kubernetes/
+
+    
+
+deploy-backend:
+  variables:
+    APP_NAME: ${BACKEND_PROJECT_NAME}
+    APP_PORT: 8000
+    PROJECT_NAME: ${BACKEND_PROJECT_NAME}
+  extends:
+    - .deploy_k8s
+  rules:
+    - changes:
+        - backend/**/*
+
+deploy-frontend:
+  variables:
+    APP_NAME: ${FRONTEND_PROJECT_NAME}
+    APP_PORT: 3000
+    PROJECT_NAME: ${FRONTEND_PROJECT_NAME}
+  extends:
+    - .deploy_k8s
+  rules:
+    - changes:
+        - frontend/**/*
