@@ -21,6 +21,12 @@ class ChatMessage(Base):
         default=uuid.uuid4,
         server_default=text("gen_random_uuid()"),
     )
+    merchant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        nullable=True,
+        index=True,
+        comment="所属商户 ID（为空=旧数据）",
+    )
     group_id: Mapped[str] = mapped_column(
         String(255), nullable=False, comment="群组ID"
     )
@@ -38,6 +44,6 @@ class ChatMessage(Base):
     )
 
     __table_args__ = (
-        Index("idx_chat_group_user", "group_id", "user_id"),
+        Index("idx_chat_merchant_group_user", "merchant_id", "group_id", "user_id"),
         Index("idx_chat_created", "created_at"),
     )

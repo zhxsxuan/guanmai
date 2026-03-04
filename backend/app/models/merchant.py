@@ -168,5 +168,5 @@ class GroupBinding(Base):
 
     __table_args__ = (
         Index("idx_group_bindings_merchant", "merchant_id"),
-        Index("idx_group_bindings_wx_group", "wx_group_id", unique=True),
+        Index("uq_group_bindings_merchant_wx_group", "merchant_id", "wx_group_id", unique=True),
     )

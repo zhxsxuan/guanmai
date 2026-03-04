@@ -15,6 +15,7 @@ import type {
 import type {
     GroupBindingCreateRequest,
     GroupBindingInfo,
+    GroupBindingUpdateRequest,
     LoginRequest,
     OperatorCreateRequest,
     OperatorInfo,
@@ -98,7 +99,7 @@ function fixTextRecursively<T>(value: T): T {
 
 // ── Generic fetch wrapper ────────────────────────────────────────────
 
-async function apiFetch<T>(
+export async function apiFetch<T>(
     path: string,
     options: RequestInit = {},
 ): Promise<T> {
@@ -308,6 +309,13 @@ export async function fetchGroupBindings(): Promise<GroupBindingInfo[]> {
 export async function createGroupBinding(data: GroupBindingCreateRequest): Promise<GroupBindingInfo> {
     return apiFetch<GroupBindingInfo>('/merchant/groups', {
         method: 'POST',
+        body: JSON.stringify(data),
+    });
+}
+
+export async function updateGroupBinding(bindingId: string, data: GroupBindingUpdateRequest): Promise<GroupBindingInfo> {
+    return apiFetch<GroupBindingInfo>(`/merchant/groups/${bindingId}`, {
+        method: 'PATCH',
         body: JSON.stringify(data),
     });
 }

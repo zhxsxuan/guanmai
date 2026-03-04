@@ -17,7 +17,7 @@ import {
     Typography,
     Select,
 } from 'antd';
-import { DeleteOutlined, LinkOutlined, PlusOutlined, TeamOutlined } from '@ant-design/icons';
+import { DeleteOutlined, EditOutlined, LinkOutlined, MinusCircleOutlined, PlusOutlined, TeamOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 
 import type { GroupBindingInfo, OperatorInfo } from '@/types/auth';
@@ -28,9 +28,13 @@ import {
     deleteOperator,
     fetchGroupBindings,
     fetchOperators,
+    updateGroupBinding,
+    apiFetch,
 } from '@/services/api';
 
 const { Text } = Typography;
+
+/* ────────────── Types ────────────── */
 
 type GroupForm = {
     wx_group_id: string;
@@ -38,66 +42,71 @@ type GroupForm = {
     gm_customer_id?: string;
     gm_customer_name?: string;
     salemenu_ids?: string[];
-    store_mappings_text?: string;
+    store_rows?: { alias: string; customer_id: string }[];
 };
 
-function parseStoreMappings(input?: string): Record<string, string> | undefined {
-    const s = (input ?? '').trim();
-    if (!s) return undefined;
-    const parsed = JSON.parse(s) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error('门店映射必须是 JSON 对象，例如 {"柠檬":"S12345"}');
-    }
+type SalemenuOption = { id: string; name: string };
+type GMCustomer = { customer_id: string; customer_name: string };
 
-    const out: Record<string, string> = {};
-    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-        const key = String(k).trim();
-        const value = String(v ?? '').trim();
-        if (!key || !value) continue;
-        out[key] = value;
-    }
-    return Object.keys(out).length ? out : undefined;
-}
+/* ────────────── Component ────────────── */
 
 export default function SettingsPage() {
     const { message } = App.useApp();
 
+    /* ── Operator state ── */
     const [operators, setOperators] = useState<OperatorInfo[]>([]);
     const [opLoading, setOpLoading] = useState(false);
     const [opModalOpen, setOpModalOpen] = useState(false);
     const [opForm] = Form.useForm<{ username: string; password: string; display_name: string }>();
 
+    /* ── Group binding state ── */
     const [groups, setGroups] = useState<GroupBindingInfo[]>([]);
     const [grpLoading, setGrpLoading] = useState(false);
     const [grpModalOpen, setGrpModalOpen] = useState(false);
+    const [editingBinding, setEditingBinding] = useState<GroupBindingInfo | null>(null);
     const [grpForm] = Form.useForm<GroupForm>();
+
+    /* ── Selector options ── */
+    const [salemenus, setSalemenus] = useState<SalemenuOption[]>([]);
+    const [gmCustomers, setGmCustomers] = useState<GMCustomer[]>([]);
+    const [optionsLoading, setOptionsLoading] = useState(false);
+
+    /* ────────────── Data loading ────────────── */
 
     const loadOperators = useCallback(async () => {
         setOpLoading(true);
-        try {
-            setOperators(await fetchOperators());
-        } catch (err) {
-            void message.error(err instanceof Error ? err.message : '加载操作员失败');
-        } finally {
-            setOpLoading(false);
-        }
+        try { setOperators(await fetchOperators()); }
+        catch (err) { void message.error(err instanceof Error ? err.message : '加载操作员失败'); }
+        finally { setOpLoading(false); }
     }, [message]);
 
     const loadGroups = useCallback(async () => {
         setGrpLoading(true);
-        try {
-            setGroups(await fetchGroupBindings());
-        } catch (err) {
-            void message.error(err instanceof Error ? err.message : '加载群绑定失败');
-        } finally {
-            setGrpLoading(false);
-        }
+        try { setGroups(await fetchGroupBindings()); }
+        catch (err) { void message.error(err instanceof Error ? err.message : '加载群绑定失败'); }
+        finally { setGrpLoading(false); }
     }, [message]);
+
+    const loadOptions = useCallback(async () => {
+        setOptionsLoading(true);
+        try {
+            const [smRes, custRes] = await Promise.all([
+                apiFetch<{ data: SalemenuOption[] }>('/product/salemenus').catch(() => ({ data: [] })),
+                apiFetch<{ customers: GMCustomer[]; total: number }>('/sku/gm-customers').catch(() => ({ customers: [], total: 0 })),
+            ]);
+            setSalemenus(smRes.data || []);
+            setGmCustomers(custRes.customers || []);
+        } catch { /* ignore */ }
+        finally { setOptionsLoading(false); }
+    }, []);
 
     useEffect(() => {
         void loadOperators();
         void loadGroups();
-    }, [loadOperators, loadGroups]);
+        void loadOptions();
+    }, [loadOperators, loadGroups, loadOptions]);
+
+    /* ────────────── Handlers ────────────── */
 
     const handleCreateOperator = async () => {
         try {
@@ -112,45 +121,90 @@ export default function SettingsPage() {
         }
     };
 
-    const handleCreateGroup = async () => {
+    const openCreateGroup = () => {
+        setEditingBinding(null);
+        grpForm.resetFields();
+        setGrpModalOpen(true);
+    };
+
+    const openEditGroup = (record: GroupBindingInfo) => {
+        setEditingBinding(record);
+        const storeRows = record.store_mappings
+            ? Object.entries(record.store_mappings).map(([alias, cid]) => ({ alias, customer_id: cid }))
+            : [];
+        grpForm.setFieldsValue({
+            wx_group_id: record.wx_group_id,
+            wx_group_name: record.wx_group_name,
+            gm_customer_id: record.gm_customer_id || undefined,
+            gm_customer_name: record.gm_customer_name || undefined,
+            salemenu_ids: record.salemenu_ids || [],
+            store_rows: storeRows.length > 0 ? storeRows : undefined,
+        });
+        setGrpModalOpen(true);
+    };
+
+    const buildStoreMappings = (rows?: { alias: string; customer_id: string }[]): Record<string, string> | undefined => {
+        if (!rows || rows.length === 0) return undefined;
+        const out: Record<string, string> = {};
+        for (const r of rows) {
+            const a = r.alias?.trim();
+            const c = r.customer_id?.trim();
+            if (a && c) out[a] = c;
+        }
+        return Object.keys(out).length > 0 ? out : undefined;
+    };
+
+    const handleSaveGroup = async () => {
         try {
             const values = await grpForm.validateFields();
-            const store_mappings = parseStoreMappings(values.store_mappings_text);
-            await createGroupBinding({
-                wx_group_id: values.wx_group_id,
-                wx_group_name: values.wx_group_name,
-                gm_customer_id: values.gm_customer_id,
-                gm_customer_name: values.gm_customer_name,
-                salemenu_ids: values.salemenu_ids,
-                store_mappings,
-            });
-            void message.success('群绑定创建成功');
+            const store_mappings = buildStoreMappings(values.store_rows);
+
+            if (editingBinding) {
+                // Update
+                await updateGroupBinding(editingBinding.id, {
+                    wx_group_name: values.wx_group_name,
+                    gm_customer_id: values.gm_customer_id || null,
+                    gm_customer_name: values.gm_customer_name || null,
+                    salemenu_ids: values.salemenu_ids || [],
+                    store_mappings: store_mappings || {},
+                });
+                void message.success('群绑定更新成功');
+            } else {
+                // Create
+                await createGroupBinding({
+                    wx_group_id: values.wx_group_id,
+                    wx_group_name: values.wx_group_name,
+                    gm_customer_id: values.gm_customer_id,
+                    gm_customer_name: values.gm_customer_name,
+                    salemenu_ids: values.salemenu_ids,
+                    store_mappings,
+                });
+                void message.success('群绑定创建成功');
+            }
             setGrpModalOpen(false);
             grpForm.resetFields();
+            setEditingBinding(null);
             void loadGroups();
         } catch (err) {
             if (err instanceof Error) void message.error(err.message);
         }
     };
 
+    /* ────────────── Table columns ────────────── */
+
     const operatorColumns: ColumnsType<OperatorInfo> = [
         { title: '用户名', dataIndex: 'username', key: 'username' },
         { title: '显示名', dataIndex: 'display_name', key: 'display_name' },
         {
-            title: '角色',
-            dataIndex: 'role',
-            key: 'role',
+            title: '角色', dataIndex: 'role', key: 'role',
             render: (role: string) => <Tag color={role === 'admin' ? 'blue' : 'default'}>{role}</Tag>,
         },
         {
-            title: '状态',
-            dataIndex: 'is_active',
-            key: 'is_active',
+            title: '状态', dataIndex: 'is_active', key: 'is_active',
             render: (active: boolean) => <Tag color={active ? 'green' : 'red'}>{active ? '启用' : '禁用'}</Tag>,
         },
         {
-            title: '操作',
-            key: 'action',
+            title: '操作', key: 'action',
             render: (_: unknown, record: OperatorInfo) =>
                 record.role !== 'admin' ? (
                     <Popconfirm title="确认删除该操作员？" onConfirm={() => void deleteOperator(record.id).then(loadOperators)}>
@@ -160,41 +214,75 @@ export default function SettingsPage() {
         },
     ];
 
+    const salemenuNameMap: Record<string, string> = {};
+    for (const s of salemenus) salemenuNameMap[s.id] = s.name;
+
+    const customerNameMap: Record<string, string> = {};
+    for (const c of gmCustomers) customerNameMap[c.customer_id] = c.customer_name;
+
     const groupColumns: ColumnsType<GroupBindingInfo> = [
-        { title: '微信群 ID', dataIndex: 'wx_group_id', key: 'wx_group_id', ellipsis: true },
-        { title: '群名称', dataIndex: 'wx_group_name', key: 'wx_group_name' },
-        { title: '默认客户ID', dataIndex: 'gm_customer_id', key: 'gm_customer_id', render: (v?: string) => v || '-' },
+        { title: '微信群 ID', dataIndex: 'wx_group_id', key: 'wx_group_id', ellipsis: true, width: 180 },
+        { title: '群名称', dataIndex: 'wx_group_name', key: 'wx_group_name', width: 120 },
         {
-            title: '报价单',
-            dataIndex: 'salemenu_ids',
-            key: 'salemenu_ids',
-            render: (v?: string[]) => v && v.length ? <Space size={[0, 4]} wrap>{v.map((id) => <Tag key={id}>{id}</Tag>)}</Space> : '-',
+            title: '默认客户', key: 'gm_customer',
+            render: (_: unknown, record: GroupBindingInfo) => {
+                if (!record.gm_customer_id) return '-';
+                const name = record.gm_customer_name || customerNameMap[record.gm_customer_id] || '';
+                return name ? `${name} (${record.gm_customer_id})` : record.gm_customer_id;
+            },
+            width: 160,
         },
         {
-            title: '门店映射',
-            dataIndex: 'store_mappings',
-            key: 'store_mappings',
+            title: '报价单', dataIndex: 'salemenu_ids', key: 'salemenu_ids',
+            render: (v?: string[]) => v && v.length ? (
+                <Space size={[0, 4]} wrap>
+                    {v.map((id) => {
+                        const name = salemenuNameMap[id];
+                        return <Tag key={id} color="blue">{name ? `${name}` : id}</Tag>;
+                    })}
+                </Space>
+            ) : '-',
+        },
+        {
+            title: '门店映射', dataIndex: 'store_mappings', key: 'store_mappings',
             render: (v?: Record<string, string>) => {
                 if (!v || !Object.keys(v).length) return '-';
                 return (
                     <Space size={[0, 4]} wrap>
-                        {Object.entries(v).map(([k, val]) => (
-                            <Tag color="purple" key={`${k}-${val}`}>{`${k}→${val}`}</Tag>
-                        ))}
+                        {Object.entries(v).map(([alias, cid]) => {
+                            const name = customerNameMap[cid];
+                            return <Tag color="purple" key={`${alias}-${cid}`}>{alias}→{name || cid}</Tag>;
+                        })}
                     </Space>
                 );
             },
         },
         {
-            title: '操作',
-            key: 'action',
+            title: '操作', key: 'action', width: 140,
             render: (_: unknown, record: GroupBindingInfo) => (
-                <Popconfirm title="确认解绑该微信群？" onConfirm={() => void deleteGroupBinding(record.id).then(loadGroups)}>
-                    <Button type="link" danger icon={<DeleteOutlined />}>解绑</Button>
-                </Popconfirm>
+                <Space>
+                    <Button type="link" icon={<EditOutlined />} onClick={() => openEditGroup(record)}>编辑</Button>
+                    <Popconfirm title="确认解绑该微信群？" onConfirm={() => void deleteGroupBinding(record.id).then(loadGroups)}>
+                        <Button type="link" danger icon={<DeleteOutlined />}>解绑</Button>
+                    </Popconfirm>
+                </Space>
             ),
         },
     ];
+
+    /* ────────────── Select options ────────────── */
+
+    const salemenuOptions = salemenus.map((s) => ({
+        label: `${s.name} (${s.id})`,
+        value: s.id,
+    }));
+
+    const customerOptions = gmCustomers.map((c) => ({
+        label: `${c.customer_name} (${c.customer_id})`,
+        value: c.customer_id,
+    }));
+
+    /* ────────────── Render ────────────── */
 
     return (
         <div>
@@ -213,7 +301,7 @@ export default function SettingsPage() {
 
             <Card
                 title={<Space><LinkOutlined /><span>微信群绑定</span></Space>}
-                extra={<Button icon={<PlusOutlined />} type="primary" onClick={() => setGrpModalOpen(true)}>新增群绑定</Button>}
+                extra={<Button icon={<PlusOutlined />} type="primary" onClick={openCreateGroup}>新增群绑定</Button>}
             >
                 {groups.length === 0 && !grpLoading ? (
                     <Empty description="暂无群绑定" />
@@ -222,14 +310,12 @@ export default function SettingsPage() {
                 )}
             </Card>
 
+            {/* ── Operator Modal ── */}
             <Modal
                 title="新增操作员"
                 open={opModalOpen}
                 onOk={() => void handleCreateOperator()}
-                onCancel={() => {
-                    setOpModalOpen(false);
-                    opForm.resetFields();
-                }}
+                onCancel={() => { setOpModalOpen(false); opForm.resetFields(); }}
             >
                 <Form form={opForm} layout="vertical">
                     <Form.Item name="display_name" label="姓名" rules={[{ required: true }]}>
@@ -244,39 +330,99 @@ export default function SettingsPage() {
                 </Form>
             </Modal>
 
+            {/* ── Group Binding Modal (Create / Edit) ── */}
             <Modal
-                title="新增群绑定"
+                title={editingBinding ? '编辑群绑定' : '新增群绑定'}
                 open={grpModalOpen}
-                onOk={() => void handleCreateGroup()}
-                onCancel={() => {
-                    setGrpModalOpen(false);
-                    grpForm.resetFields();
-                }}
-                width={760}
+                onOk={() => void handleSaveGroup()}
+                onCancel={() => { setGrpModalOpen(false); grpForm.resetFields(); setEditingBinding(null); }}
+                width={800}
+                destroyOnClose
             >
                 <Form form={grpForm} layout="vertical">
                     <Form.Item name="wx_group_id" label="微信群ID" rules={[{ required: true }]}>
-                        <Input placeholder="来自 webhook 的 session/group_id" />
+                        <Input placeholder="来自 webhook 的 session/group_id" disabled={!!editingBinding} />
                     </Form.Item>
                     <Form.Item name="wx_group_name" label="群名称">
                         <Input />
                     </Form.Item>
-                    <Form.Item name="gm_customer_id" label="默认观麦客户ID">
-                        <Input placeholder="单门店场景下使用" />
+
+                    <Divider plain>默认客户（单门店场景）</Divider>
+
+                    <Form.Item name="gm_customer_id" label="默认观麦客户">
+                        <Select
+                            showSearch
+                            allowClear
+                            placeholder="选择客户"
+                            loading={optionsLoading}
+                            options={customerOptions}
+                            filterOption={(input, option) =>
+                                (option?.label ?? '').toLowerCase().includes(input.toLowerCase())
+                            }
+                        />
                     </Form.Item>
-                    <Form.Item name="gm_customer_name" label="默认观麦客户名称">
-                        <Input />
+                    <Form.Item name="gm_customer_name" label="默认客户名称（显示用）">
+                        <Input placeholder="可选，用于界面显示" />
                     </Form.Item>
-                    <Form.Item name="salemenu_ids" label="报价单ID列表">
-                        <Select mode="tags" placeholder="输入后回车，可多个" style={{ width: '100%' }} />
+
+                    <Divider plain>报价单</Divider>
+
+                    <Form.Item name="salemenu_ids" label="绑定报价单">
+                        <Select
+                            mode="multiple"
+                            showSearch
+                            allowClear
+                            placeholder="选择报价单（可多选）"
+                            loading={optionsLoading}
+                            options={salemenuOptions}
+                            filterOption={(input, option) =>
+                                (option?.label ?? '').toLowerCase().includes(input.toLowerCase())
+                            }
+                        />
                     </Form.Item>
-                    <Form.Item
-                        name="store_mappings_text"
-                        label="门店别名映射(JSON)"
-                        extra={<Text type="secondary">矩阵拆单使用，示例：{`{"柠檬":"S12345","前海HOP":"S56789"}`}</Text>}
-                    >
-                        <Input.TextArea rows={4} placeholder='{"柠檬":"S12345"}' />
-                    </Form.Item>
+
+                    <Divider plain>门店映射（多门店/矩阵拆单）</Divider>
+
+                    <Form.List name="store_rows">
+                        {(fields, { add, remove }) => (
+                            <>
+                                {fields.map(({ key, name, ...restField }) => (
+                                    <Space key={key} style={{ display: 'flex', marginBottom: 8 }} align="baseline">
+                                        <Form.Item
+                                            {...restField}
+                                            name={[name, 'alias']}
+                                            rules={[{ required: true, message: '输入门店别名' }]}
+                                            style={{ width: 200 }}
+                                        >
+                                            <Input placeholder="门店别名 (如：柠檬)" />
+                                        </Form.Item>
+                                        <Text style={{ margin: '0 4px' }}>→</Text>
+                                        <Form.Item
+                                            {...restField}
+                                            name={[name, 'customer_id']}
+                                            rules={[{ required: true, message: '选择客户' }]}
+                                            style={{ width: 300 }}
+                                        >
+                                            <Select
+                                                showSearch
+                                                placeholder="选择观麦客户"
+                                                options={customerOptions}
+                                                filterOption={(input, option) =>
+                                                    (option?.label ?? '').toLowerCase().includes(input.toLowerCase())
+                                                }
+                                            />
+                                        </Form.Item>
+                                        <MinusCircleOutlined onClick={() => remove(name)} style={{ color: '#ff4d4f' }} />
+                                    </Space>
+                                ))}
+                                <Form.Item>
+                                    <Button type="dashed" onClick={() => add()} block icon={<PlusOutlined />}>
+                                        添加门店映射
+                                    </Button>
+                                </Form.Item>
+                            </>
+                        )}
+                    </Form.List>
                 </Form>
             </Modal>
         </div>

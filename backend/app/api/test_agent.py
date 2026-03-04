@@ -107,7 +107,7 @@ async def get_chat(
             detail="Group is not bound for current merchant.",
         )
 
-    history = await get_recent_chat(db, group_id, user_id, limit=limit)
+    history = await get_recent_chat(db, group_id, user_id, limit=limit, merchant_id=current_user.merchant_id)
     return [TestChatMessage(role=m["role"], content=m["content"]) for m in history]
 
 
@@ -189,8 +189,8 @@ async def send_message(
             detail="Group is not bound for current merchant.",
         )
 
-    await save_message(db, group_id, user_id, "user", content)
-    reply = await agent_handle_message(db, group_id, user_id, content)
+    await save_message(db, group_id, user_id, "user", content, merchant_id=binding.merchant_id)
+    reply = await agent_handle_message(db, group_id, user_id, content, merchant_id=binding.merchant_id)
     return TestSendMessageResponse(reply=reply, created_at=datetime.now(timezone.utc))
 
 
@@ -265,8 +265,8 @@ async def send_image(
     task_id_str = str(task.id)
 
     # Save immediate feedback
-    await save_message(db, group_id, user_id, "user", "[图片消息]")
-    await save_message(db, group_id, user_id, "assistant", "已收到图片，正在识别中...")
+    await save_message(db, group_id, user_id, "user", "[图片消息]", merchant_id=binding.merchant_id)
+    await save_message(db, group_id, user_id, "assistant", "已收到图片，正在识别中...", merchant_id=binding.merchant_id)
 
     # Fire background processing
     asyncio.create_task(
@@ -312,14 +312,14 @@ async def _process_image_task(
             if task is None:
                 return
 
-            chat_ctx, habits = await build_context(db, group_id, user_id)
+            chat_ctx, habits, _gm_history = await build_context(db, group_id, user_id, merchant_id=merchant_id)
 
             # 1. Classify
             is_order, reason = await _classify_image(img_bytes, media_type, chat_context=chat_ctx)
             if not is_order:
                 await db.delete(task)
                 await db.commit()
-                await _save(db, group_id, user_id, "assistant", "图片不是订单内容，已忽略。")
+                await _save(db, group_id, user_id, "assistant", "图片不是订单内容，已忽略。", merchant_id=merchant_id)
                 return
 
             # 2. Vision LLM extract (preserves table structure)
@@ -369,7 +369,7 @@ async def _process_image_task(
             if not all_items:
                 await db.delete(task)
                 await db.commit()
-                await _save(db, group_id, user_id, "assistant", "未能从图片中识别到商品信息。")
+                await _save(db, group_id, user_id, "assistant", "未能从图片中识别到商品信息。", merchant_id=merchant_id)
                 return
 
             # 4. SKU matching
@@ -400,13 +400,13 @@ async def _process_image_task(
             task.ai_result_json = {
                 "items": all_items, "date_groups": date_groups, "receive_date": g_date,
             }
-            task.status = TaskStatus.REVIEWING
+            task.status = TaskStatus.PENDING
             await db.commit()
 
             reply = "图片订单识别完成，请在审核平台查看"
             if unknown_stores:
                 reply += "\n⚠️ 以下门店未在系统中找到：" + "、".join(unknown_stores)
-            await _save(db, group_id, user_id, "assistant", reply)
+            await _save(db, group_id, user_id, "assistant", reply, merchant_id=merchant_id)
             logger.info("Image task %s done: %d items, %d groups", task_id, len(all_items), len(date_groups))
 
         except Exception:
@@ -417,6 +417,6 @@ async def _process_image_task(
                     task.status = TaskStatus.FAILED
                     task.error_message = "图片解析失败"
                     await db.commit()
-                await _save(db, group_id, user_id, "assistant", "图片解析遇到问题，请重新发送。")
+                await _save(db, group_id, user_id, "assistant", "图片解析遇到问题，请重新发送。", merchant_id=merchant_id)
             except Exception:
                 pass

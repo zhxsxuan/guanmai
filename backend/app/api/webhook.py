@@ -173,7 +173,7 @@ async def receive_message(
     binding_result = await db.execute(
         select(GroupBinding).where(GroupBinding.wx_group_id == data.group_id)
     )
-    binding = binding_result.scalar_one_or_none()
+    binding = binding_result.scalars().first()
     if binding is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -264,7 +264,7 @@ async def receive_subscription_message(
 
         # Route through agent (function calling)
         from app.services.agent_service import agent_handle_message
-        reply = await agent_handle_message(db, group_id, user_id, content)
+        reply = await agent_handle_message(db, group_id, user_id, content, merchant_id=binding.merchant_id)
 
         if reply:
             asyncio.create_task(
@@ -306,7 +306,7 @@ async def receive_subscription_message(
     binding_result = await db.execute(
         select(GroupBinding).where(GroupBinding.wx_group_id == group_id)
     )
-    binding = binding_result.scalar_one_or_none()
+    binding = binding_result.scalars().first()
     if binding is None:
         logger.warning("Subscription message from unbound group '%s', skipping", group_id)
         return WebhookResponse(

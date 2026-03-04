@@ -5,7 +5,7 @@ import logging
 from datetime import datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.order_task import OrderTask, TaskStatus
@@ -348,7 +348,12 @@ class TaskService:
         )
 
         binding_result = await self.db.execute(
-            select(GroupBinding).where(GroupBinding.wx_group_id == task.group_id)
+            select(GroupBinding).where(
+                and_(
+                    GroupBinding.wx_group_id == task.group_id,
+                    GroupBinding.merchant_id == self.merchant_id,
+                )
+            )
         )
         binding = binding_result.scalar_one_or_none()
 
@@ -410,11 +415,9 @@ class TaskService:
 
             # ───── New date_groups path (multi-date / multi-store) ──────
             if date_groups:
+                from app.services.fuzzy_store_match import fuzzy_match_store
+
                 mapping = (binding.store_mappings if binding else None) or {}
-                normalized_map = {
-                    str(k).strip().lower(): str(v).strip()
-                    for k, v in mapping.items() if str(v).strip()
-                }
                 default_customer = binding.gm_customer_id if binding else None
 
                 # Determine which groups to process
@@ -446,11 +449,12 @@ class TaskService:
                     if group_key in order_map:
                         continue
 
-                    # Resolve customer_id
+                    # Resolve customer_id (fuzzy match)
                     if store_name == "默认" or not store_name:
                         customer_id = default_customer
                     else:
-                        customer_id = normalized_map.get(store_name.lower(), "")
+                        cid, matched_alias, _conf = fuzzy_match_store(store_name, mapping)
+                        customer_id = cid or ""
 
                     if not customer_id:
                         missing_stores.append(store_name)
@@ -477,8 +481,9 @@ class TaskService:
                     if not products:
                         continue
 
-                    group_begin = receive_begin or f"{group_date} 06:00:00"
-                    group_end = receive_end or f"{group_date} 22:00:00"
+                    # Always use group_date for receive times (not fallback date)
+                    group_begin = f"{group_date} 06:00:00"
+                    group_end = f"{group_date} 22:00:00"
 
                     order_id, is_append = await self._submit_for_customer(
                         customer_id=customer_id,
@@ -584,16 +589,16 @@ class TaskService:
             # ───── Legacy multi-store path (stores without date_groups) ──────
             elif data.human_result.stores:
                 stores = data.human_result.stores
+                from app.services.fuzzy_store_match import fuzzy_match_store
+
                 mapping = (binding.store_mappings if binding else None) or {}
-                normalized_map = {
-                    str(k).strip().lower(): str(v).strip() for k, v in mapping.items() if str(v).strip()
-                }
 
                 missing_stores_legacy: list[str] = []
                 store_payloads: list[tuple[str, str, list[dict]]] = []
                 for store in stores:
                     store_name = store.store_name.strip()
-                    customer_id = normalized_map.get(store_name.lower(), "")
+                    cid, _matched, _conf = fuzzy_match_store(store_name, mapping)
+                    customer_id = cid or ""
                     if not customer_id:
                         missing_stores_legacy.append(store_name)
                         continue

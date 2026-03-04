@@ -1,9 +1,9 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Button, Card, Form, Input, Typography, Space, App } from 'antd';
+import { Button, Card, Form, Input, Typography, App } from 'antd';
 import { UserOutlined, LockOutlined } from '@ant-design/icons';
-import Link from 'next/link';
+
 
 import { login, setToken } from '@/services/api';
 import { useAuth } from '@/contexts/AuthContext';
@@ -77,12 +77,7 @@ export default function LoginPage() {
                     </Form.Item>
                 </Form>
 
-                <div style={{ textAlign: 'center' }}>
-                    <Space>
-                        <Text type="secondary">还没有账号？</Text>
-                        <Link href="/register">注册商户</Link>
-                    </Space>
-                </div>
+
             </Card>
         </div>
     );

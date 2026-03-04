@@ -21,9 +21,11 @@ async def save_message(
     user_id: str,
     role: str,
     content: str,
+    merchant_id=None,
 ) -> None:
     """Save a chat message (user or assistant) to history."""
     msg = ChatMessage(
+        merchant_id=merchant_id,
         group_id=group_id,
         user_id=user_id,
         role=role,
@@ -40,21 +42,23 @@ async def get_recent_chat(
     group_id: str,
     user_id: str,
     limit: int = 20,
+    merchant_id=None,
 ) -> list[dict]:
     """Get recent chat messages for a user in a group.
 
     Returns list of {"role": "user"|"assistant", "content": "..."}.
     """
     cutoff = datetime.now(timezone.utc) - timedelta(days=7)
+    filters = [
+        ChatMessage.group_id == group_id,
+        ChatMessage.user_id == user_id,
+        ChatMessage.created_at >= cutoff,
+    ]
+    if merchant_id is not None:
+        filters.append(ChatMessage.merchant_id == merchant_id)
     result = await db.execute(
         select(ChatMessage)
-        .where(
-            and_(
-                ChatMessage.group_id == group_id,
-                ChatMessage.user_id == user_id,
-                ChatMessage.created_at >= cutoff,
-            )
-        )
+        .where(and_(*filters))
         .order_by(ChatMessage.created_at.desc())
         .limit(limit)
     )
@@ -230,13 +234,14 @@ async def build_context(
     user_id: str,
     gm_client=None,
     customer_id: str | None = None,
+    merchant_id=None,
 ) -> tuple[str | None, str | None, str | None]:
     """Build full context for LLM injection.
 
     Returns (chat_context_str, order_habits_str, gm_history_str).
     Any may be None if no data is available.
     """
-    chat_history = await get_recent_chat(db, group_id, user_id)
+    chat_history = await get_recent_chat(db, group_id, user_id, merchant_id=merchant_id)
     chat_str = format_chat_history(chat_history) or None
 
     habits = await get_order_habits(db, group_id)

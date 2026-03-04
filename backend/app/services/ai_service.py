@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.config import settings
@@ -207,6 +207,21 @@ MULTI_GROUP_PROMPT = """
 如果只有一个日期、一个客户/门店，不要用 date_groups，直接用顶层 items[] + receive_date + store_name。
 store_name 默认值为"默认"。
 日期格式统一为 YYYY-MM-DD。
+
+## store_name 判断规则（非常重要）
+
+store_name 指的是**实际的门店/客户/收货地点名称**，例如："杭州店"、"海上世界"、"风华9号饭堂"。
+
+**以下内容绝对不是 store_name，不能作为 store_name 使用：**
+- 商品分类/区域标题：主菜区、配菜、蔬菜类、鲜肉类、水果类、调料类、干货类、冻品类、水产类、豆制品、酒水饮料
+- 部门/岗位名称：厨房、前厅、仓库、后勤
+- 用途描述：员工下单、自用、堂食、外卖
+- 任何描述"这些商品属于哪个品类"的标签
+
+如果订单中出现了分类标题（如"蔬菜类："后面跟一系列蔬菜），这些分类标题应：
+- **不要**设置为 store_name
+- 可以放入对应商品的 note 字段中，或直接忽略
+- 该组商品的 store_name 使用真正的门店名（如果消息中提到了），否则使用"默认"
 """
 
 IMAGE_TABLE_PROMPT = """
@@ -915,7 +930,10 @@ async def parse_order_task(task_id: str) -> None:
             salemenu_ids = None
             binding_result = await db.execute(
                 select(GroupBinding).where(
-                    GroupBinding.wx_group_id == task.group_id
+                    and_(
+                        GroupBinding.wx_group_id == task.group_id,
+                        GroupBinding.merchant_id == task.merchant_id,
+                    )
                 )
             )
             binding = binding_result.scalar_one_or_none()
@@ -930,10 +948,10 @@ async def parse_order_task(task_id: str) -> None:
             matched_items: list[dict] = []
             
             # Fetch valid store mappings to validate extracted store names
-            valid_store_names = set()
+            store_mappings: dict[str, str] = {}
             if binding and binding.store_mappings:
-                valid_store_names = set(binding.store_mappings.keys())
-                logger.info("Task %s: Valid store mappings found: %s", task_id, valid_store_names)
+                store_mappings = binding.store_mappings
+                logger.info("Task %s: Valid store mappings found: %s", task_id, set(store_mappings.keys()))
             raw_date_groups = llm_result.get("date_groups") or []
             raw_stores = llm_result.get("stores") or []
             global_date = llm_result.get("receive_date")
@@ -979,12 +997,18 @@ async def parse_order_task(task_id: str) -> None:
                     chunk = all_raw_items[start:start + count]
                     store_name = info["store_name"]
                     
-                    # Validate store name against binding
+                    # Validate store name against binding (fuzzy match)
                     is_unmatched = False
-                    if valid_store_names and store_name != "默认" and store_name != "unknown_store":
-                        if store_name not in valid_store_names:
-                            is_unmatched = True
-                            logger.warning("Task %s: Unmatched store name detected: %s", task_id, store_name)
+                    if store_mappings and store_name != "默认" and store_name != "unknown_store":
+                        if store_name not in store_mappings:
+                            from app.services.fuzzy_store_match import fuzzy_match_store
+                            _cid, matched_alias, _conf = fuzzy_match_store(store_name, store_mappings)
+                            if matched_alias:
+                                logger.info("Task %s: Fuzzy matched store '%s' → '%s'", task_id, store_name, matched_alias)
+                                store_name = matched_alias
+                            else:
+                                is_unmatched = True
+                                logger.warning("Task %s: Unmatched store name: %s", task_id, store_name)
                     
                     if gtype == "date_group":
                         date_groups_result.append({

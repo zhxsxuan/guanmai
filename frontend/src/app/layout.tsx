@@ -20,7 +20,7 @@ import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 const { Header, Sider, Content } = Layout;
 const { Text } = Typography;
 
-const PUBLIC_PATHS = ['/login', '/register'];
+const PUBLIC_PATHS = ['/login'];
 
 function AppShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();

@@ -402,8 +402,18 @@ AGENT_SYSTEM_PROMPT = """你是餐饮供应链下单助手。
 
 ## 最重要的规则（优先级最高）：
 
-**你的判断依据只能是【当前这一条消息】本身，而不是聊天历史。**
-聊天历史仅用于理解上下文（如"和上次一样"指的是什么），但绝对不能因为历史中有订单就把无关消息也当成订单。
+**你必须且只能处理【最后一条 user 消息】中的内容。**
+
+- 只从最后一条 user 消息中提取商品、门店、日期等信息。
+- 聊天历史中出现的商品列表、订单信息，**即使非常详细**，也绝对不能被提取到 tool_calls 中。
+- 聊天历史**仅用于理解指代关系**（如"和上次一样"、"那个改成5斤"中"那个"指什么）。
+
+### 已处理订单识别规则：
+如果聊天历史中某条 user 消息后面跟着 bot 的"已收到"/"已处理"/"识别完成"等回复，说明**该订单已经被处理过了**。你绝对不能重复处理。
+
+### 举例说明（错误 vs 正确）：
+❌ 错误：历史中有"菜心6斤、洋葱8斤"的订单（bot已回复"已收到"），新消息是"大米4斤"，但你输出了菜心+洋葱+大米 → 这是错的！
+✅ 正确：只输出"大米4斤" → 因为这才是当前消息的内容。
 
 以下类型的消息，无论聊天历史中有什么内容，都绝对不要调用任何工具，也不要回复任何文字，直接返回空内容：
 - 问候/打招呼：你好、hi、早上好、在吗
@@ -424,21 +434,23 @@ AGENT_SYSTEM_PROMPT = """你是餐饮供应链下单助手。
 
 ## 门店名（store_name）判断原则：
 
-- 只有当用户**在下单语境中**提到了一个门店/分店/收货地点时，才提取 store_name。
+- 只有当用户**在当前消息的下单语境中**提到了一个门店/分店/收货地点时，才提取 store_name。
 - 判断标准：这个词是否是作为"给哪个门店下单"或"送到哪里"的意图在使用？
   - ✅ "给杭州店下2斤土豆" → store_name = "杭州店"
   - ✅ "总店要3斤白菜" → store_name = "总店"
   - ❌ 历史中有人随口说了"杭州"，后来下单"买1斤栗子" → store_name = "默认"（"杭州"不是在下单语境中提到的）
-- 如果当前消息没提到门店，但用户之前在**下单对话中**指定过门店（如"给A店下单：白菜2斤"），后续追加商品可以沿用该门店。
+  - ❌ 历史中已处理订单的门店名 → 不要沿用到新订单
+- 如果当前消息没提到门店，但用户之前在**当前这轮下单对话中**指定过门店（如"给A店下单：白菜2斤"），后续追加商品可以沿用该门店。
 - 如果无法确定，填 "默认"。
 
 ## 聊天历史使用原则：
 
-聊天历史用于**理解上下文**，但要区分两种情况：
-1. **下单对话中的上下文**（可以参考）：理解"和上次一样"、"那个改成5斤"中"那个"指什么、前一条消息指定的门店/日期在追加时可沿用。
-2. **无关闲聊的内容**（不应参考）：与下单无关的消息中出现的地名、数字、人名等，不要用于构建订单参数。
+聊天历史用于**理解上下文**，但要区分三种情况：
+1. **当前下单对话的上下文**（可以参考）：理解"和上次一样"、"那个改成5斤"中"那个"指什么。
+2. **已处理完成的历史订单**（不应参考其商品内容）：bot已回复"已收到"的订单，其中的商品列表绝不能被重新提取。
+3. **无关闲聊的内容**（不应参考）：与下单无关的消息中出现的地名、数字、人名等，不要用于构建订单参数。
 
-关键判断：这条历史消息**是否属于一个正在进行的下单对话**？如果是闲聊/无关消息，其中的任何词汇都不应影响订单参数。
+关键判断：这条历史消息**是否属于一个正在进行的下单对话**？如果是已处理完毕的订单或闲聊/无关消息，其中的任何词汇都不应影响订单参数。
 """
 
 
@@ -450,6 +462,7 @@ async def agent_handle_message(
     group_id: str,
     user_id: str,
     content: str,
+    merchant_id=None,
 ) -> str | None:
     """Handle one user message via LLM function calling.
 
@@ -464,7 +477,7 @@ async def agent_handle_message(
         save_message,
     )
 
-    chat_history = await get_recent_chat(db, group_id, user_id, limit=15)
+    chat_history = await get_recent_chat(db, group_id, user_id, limit=15, merchant_id=merchant_id)
     prior_msgs = chat_history[:-1] if chat_history else []
 
     habits = await get_order_habits(db, group_id)
@@ -503,7 +516,11 @@ async def agent_handle_message(
     try:
         from app.models.prompt_template import PromptTemplate, PromptType
         binding_result = await db.execute(
-            select(GroupBinding).where(GroupBinding.wx_group_id == group_id)
+            select(GroupBinding).where(
+                and_(GroupBinding.wx_group_id == group_id,
+                     GroupBinding.merchant_id == merchant_id) if merchant_id
+                else GroupBinding.wx_group_id == group_id
+            )
         )
         binding = binding_result.scalar_one_or_none()
         if binding:
@@ -551,8 +568,19 @@ async def agent_handle_message(
             resp.raise_for_status()
             result = resp.json()
 
+        # DEBUG: dump full response to file for inspection
+        import json as _json
+        import tempfile, os
+        _debug_path = os.path.join(tempfile.gettempdir(), "agent_debug.json")
+        with open(_debug_path, "w") as _f:
+            _json.dump(result, _f, indent=2, ensure_ascii=False)
+
         choice = result["choices"][0]["message"]
         tool_calls = choice.get("tool_calls")
+        logger.info("Agent LLM response for %s/%s: tool_calls=%s, content=%s",
+                    group_id, user_id,
+                    [tc.get('function', {}).get('name') for tc in tool_calls] if tool_calls else None,
+                    (choice.get('content') or '')[:100])
 
         if not tool_calls:
             # No tool called → message is not order-related, ignore it
@@ -586,13 +614,13 @@ async def agent_handle_message(
             logger.info("Agent tool call: %s(%s) for %s/%s", func_name, args, group_id, user_id)
             handler = TOOL_HANDLERS.get(func_name)
             if handler:
-                result_text = await handler(db, group_id, user_id, args, content=content)
+                result_text = await handler(db, group_id, user_id, args, content=content, merchant_id=merchant_id)
                 replies.append(result_text)
             else:
                 replies.append(f"未知操作: {func_name}")
 
         reply = "\n".join(replies)
-        await save_message(db, group_id, user_id, "assistant", reply)
+        await save_message(db, group_id, user_id, "assistant", reply, merchant_id=merchant_id)
         return reply
     except Exception:
         logger.exception("Agent LLM call failed for %s/%s", group_id, user_id)
@@ -608,6 +636,7 @@ async def _handle_create_order(
     user_id: str,
     args: dict[str, Any],
     content: str = "",
+    merchant_id=None,
 ) -> str:
     """Parse items, match SKUs, and directly create a REVIEWING task."""
     from app.services.ai_service import match_and_rerank_items
@@ -633,8 +662,11 @@ async def _handle_create_order(
         )
 
     # Get group binding
+    filters = [GroupBinding.wx_group_id == group_id]
+    if merchant_id:
+        filters.append(GroupBinding.merchant_id == merchant_id)
     binding_result = await db.execute(
-        select(GroupBinding).where(GroupBinding.wx_group_id == group_id)
+        select(GroupBinding).where(and_(*filters))
     )
     binding = binding_result.scalar_one_or_none()
     if not binding:
@@ -651,9 +683,11 @@ async def _handle_create_order(
     )
 
     # Build date groups and validate store names
+    from app.services.fuzzy_store_match import fuzzy_match_store
+
     default_date = args.get("receive_date")
     groups_map: dict[str, dict[str, Any]] = {}
-    valid_stores = set(binding.store_mappings.keys()) if binding.store_mappings else set()
+    store_mapping = binding.store_mappings if binding and binding.store_mappings else {}
     unknown_stores: list[str] = []
 
     for item in matched:
@@ -664,17 +698,21 @@ async def _handle_create_order(
                 "store_name": store,
                 "items": [],
             }
-            # Check if store exists in binding's store_mappings
+            # Check if store exists via fuzzy match
             if store != "默认":
-                if not valid_stores:
-                    # No store mappings configured — any non-default store is unknown
+                if not store_mapping:
                     unknown_stores.append(store)
                     item["store_warning"] = True
                     groups_map[store]["unmatched_store"] = True
-                elif store not in valid_stores:
-                    unknown_stores.append(store)
-                    item["store_warning"] = True
-                    groups_map[store]["unmatched_store"] = True
+                else:
+                    cid, matched_alias, _conf = fuzzy_match_store(store, store_mapping)
+                    if not cid:
+                        unknown_stores.append(store)
+                        item["store_warning"] = True
+                        groups_map[store]["unmatched_store"] = True
+                    elif matched_alias and matched_alias != store:
+                        # Correct the store name to the canonical alias
+                        groups_map[store]["store_name"] = matched_alias
         groups_map[store]["items"].append(item)
 
     date_groups = list(groups_map.values())
@@ -714,6 +752,7 @@ async def _handle_modify_item(
     user_id: str,
     args: dict[str, Any],
     content: str = "",
+    merchant_id=None,
 ) -> str:
     from app.services.context_service import format_active_order, get_active_order
 
@@ -765,6 +804,7 @@ async def _handle_delete_item(
     user_id: str,
     args: dict[str, Any],
     content: str = "",
+    merchant_id=None,
 ) -> str:
     from app.services.context_service import format_active_order, get_active_order
 
@@ -821,6 +861,7 @@ async def _handle_add_items(
     user_id: str,
     args: dict[str, Any],
     content: str = "",
+    merchant_id=None,
 ) -> str:
     from app.services.ai_service import match_and_rerank_items
     from app.services.context_service import format_active_order, get_active_order
@@ -851,8 +892,11 @@ async def _handle_add_items(
             }
         )
 
+    filters2 = [GroupBinding.wx_group_id == group_id]
+    if merchant_id:
+        filters2.append(GroupBinding.merchant_id == merchant_id)
     binding_result = await db.execute(
-        select(GroupBinding).where(GroupBinding.wx_group_id == group_id)
+        select(GroupBinding).where(and_(*filters2))
     )
     binding = binding_result.scalar_one_or_none()
     customer_id = binding.gm_customer_id if binding else None
@@ -882,13 +926,18 @@ async def _handle_add_items(
     await db.commit()
 
     # Check for unknown stores
-    valid_stores = set(binding.store_mappings.keys()) if binding and binding.store_mappings else set()
+    from app.services.fuzzy_store_match import fuzzy_match_store
+    store_mapping = binding.store_mappings if binding and binding.store_mappings else {}
     unknown_stores: list[str] = []
     for item in matched_new:
         store = item.get("store_name", "默认") or "默认"
         if store != "默认" and store not in unknown_stores:
-            if not valid_stores or store not in valid_stores:
+            if not store_mapping:
                 unknown_stores.append(store)
+            else:
+                cid, _, _ = fuzzy_match_store(store, store_mapping)
+                if not cid:
+                    unknown_stores.append(store)
 
     added_lines: list[str] = []
     if receive_date:

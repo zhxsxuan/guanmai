@@ -13,6 +13,7 @@ from app.models.merchant import GroupBinding, Merchant, User, UserRole
 from app.schemas.auth import (
     GroupBindingCreateRequest,
     GroupBindingResponse,
+    GroupBindingUpdateRequest,
     OperatorCreateRequest,
     OperatorResponse,
     QuotaInfo,
@@ -211,6 +212,42 @@ async def create_group_binding(
         created_at=binding.created_at.isoformat(),
     )
 
+
+@router.patch("/groups/{binding_id}", response_model=GroupBindingResponse)
+async def update_group_binding(
+    binding_id: UUID,
+    data: GroupBindingUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> GroupBindingResponse:
+    """Update an existing group binding."""
+    _require_admin(current_user)
+    result = await db.execute(
+        select(GroupBinding).where(
+            GroupBinding.id == binding_id,
+            GroupBinding.merchant_id == current_user.merchant_id,
+        )
+    )
+    binding = result.scalar_one_or_none()
+    if binding is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="绑定不存在")
+
+    update_data = data.model_dump(exclude_unset=True)
+    for field, value in update_data.items():
+        setattr(binding, field, value)
+
+    await db.flush()
+    await db.refresh(binding)
+    return GroupBindingResponse(
+        id=binding.id,
+        wx_group_id=binding.wx_group_id,
+        wx_group_name=binding.wx_group_name,
+        gm_customer_id=binding.gm_customer_id,
+        gm_customer_name=binding.gm_customer_name,
+        salemenu_ids=binding.salemenu_ids,
+        store_mappings=binding.store_mappings,
+        created_at=binding.created_at.isoformat(),
+    )
 
 @router.delete("/groups/{binding_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_group_binding(

@@ -90,19 +90,21 @@ async def list_gm_customers(
 
     gm_customers = await client.list_customers()
 
-    # Get local binding info
+    # Get local binding info (scoped by merchant)
     bindings_result = await db.execute(
         select(GroupBinding.gm_customer_id, GroupBinding.gm_customer_name, GroupBinding.wx_group_name)
         .where(GroupBinding.gm_customer_id.isnot(None))
+        .where(GroupBinding.merchant_id == current_user.merchant_id)
     )
     binding_map: dict[str, dict] = {}
     for row in bindings_result.fetchall():
         binding_map[row[0]] = {"customer_name": row[1], "wx_group": row[2]}
 
-    # Get local SKU counts per customer
+    # Get local SKU counts per customer (scoped by merchant)
     sku_counts_result = await db.execute(
         select(SKUCache.gm_customer_id, func.count(SKUCache.id))
         .where(SKUCache.gm_customer_id != "")
+        .where(SKUCache.merchant_id == current_user.merchant_id)
         .group_by(SKUCache.gm_customer_id)
     )
     sku_counts = {row[0]: row[1] for row in sku_counts_result.fetchall()}

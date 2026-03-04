@@ -63,6 +63,14 @@ export interface GroupBindingInfo {
     created_at: string;
 }
 
+export interface GroupBindingUpdateRequest {
+    wx_group_name?: string;
+    gm_customer_id?: string | null;
+    gm_customer_name?: string | null;
+    salemenu_ids?: string[];
+    store_mappings?: Record<string, string>;
+}
+
 // ── SSO types ────────────────────────────────────────────────────────
 
 export interface QuotaInfo {

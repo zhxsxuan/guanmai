@@ -218,18 +218,46 @@ class GuanmaiClient:
     # ── Customer endpoints ───────────────────────────────────────────
 
     async def list_customers(self) -> list[dict]:
-        """Fetch customer list."""
-        result = await self._get("/customer/list/1.0")
-        return result.get("data", [])
+        """Fetch complete customer list with pagination."""
+        all_customers: list[dict] = []
+        offset = 0
+        limit = 100  # max per page
+
+        while True:
+            result = await self._get("/customer/list/1.0", params={
+                "offset": offset,
+                "limit": limit,
+            })
+            data = result.get("data", [])
+            if not data:
+                break
+            all_customers.extend(data)
+            if len(data) < limit:
+                break  # last page
+            offset += limit
+
+        logger.info("Fetched %d total customers from Guanmai", len(all_customers))
+        return all_customers
 
     # ── Order endpoints ──────────────────────────────────────────────
 
-    async def get_default_time_config_id(self) -> str:
-        """Get the first available time_config_id for order creation."""
+    async def get_default_time_config(self) -> dict:
+        """Get the best available service time config for order creation.
+
+        Prefers type=1 (regular) over type=2 (presale).
+        Returns the full service time config dict.
+        """
         times = await self.list_service_times()
         if not times:
             raise RuntimeError("No service time configurations found in Guanmai")
-        return str(times[0]["time_config_id"])
+        # Prefer type=1 configs; fall back to first available
+        regular = [t for t in times if t.get("type") == 1]
+        return regular[0] if regular else times[0]
+
+    async def get_default_time_config_id(self) -> str:
+        """Get the first available time_config_id for order creation."""
+        config = await self.get_default_time_config()
+        return str(config["time_config_id"])
 
     async def create_order(
         self,
@@ -246,13 +274,35 @@ class GuanmaiClient:
             customer_id: Guanmai customer/shop ID (sid)
             products: List of {sku_id, count, unit_price(optional)}
             time_config_id: Service time config ID (required by API).
-                           If None, auto-fetches the first available one.
+                           If None, auto-fetches the best available one.
             receive_begin_time: e.g. '2026-02-20 06:00:00'
             receive_end_time: e.g. '2026-02-20 22:00:00'
         """
-        # Auto-fetch time_config_id if not provided
+        from datetime import datetime, timedelta
+
+        # Auto-fetch time config if not provided
+        config = None
         if not time_config_id:
-            time_config_id = await self.get_default_time_config_id()
+            config = await self.get_default_time_config()
+            time_config_id = str(config["time_config_id"])
+
+        # Auto-compute receive times from the service time config
+        if (not receive_begin_time or not receive_end_time) and config:
+            rtl = config.get("receive_time_limit", {})
+            s_span = int(rtl.get("s_span_time", 1))
+            e_span = int(rtl.get("e_span_time", 1))
+            start_hm = rtl.get("start", "06:00")
+            end_hm = rtl.get("end", "22:00")
+
+            base = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+            sh, sm = (int(x) for x in start_hm.split(":"))
+            eh, em = (int(x) for x in end_hm.split(":"))
+
+            begin_dt = (base + timedelta(days=s_span)).replace(hour=sh, minute=sm)
+            end_dt = (base + timedelta(days=e_span)).replace(hour=eh, minute=em)
+
+            receive_begin_time = receive_begin_time or begin_dt.strftime("%Y-%m-%d %H:%M:%S")
+            receive_end_time = receive_end_time or end_dt.strftime("%Y-%m-%d %H:%M:%S")
 
         payload: dict = {
             "customer_id": customer_id,

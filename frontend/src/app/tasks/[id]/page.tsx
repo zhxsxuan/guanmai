@@ -122,6 +122,7 @@ export default function TaskDetailPage() {
     const [skuDialogOpen, setSkuDialogOpen] = useState(false);
     const [activeSkuName, setActiveSkuName] = useState('');
     const [storeOptions, setStoreOptions] = useState<string[]>([]);
+    const [customerInfo, setCustomerInfo] = useState<{ id: string; name: string } | null>(null);
     // Per-group delivery time: key = groupIdx, value = [beginTime, endTime]
     const [groupReceiveTimes, setGroupReceiveTimes] = useState<Record<number, [dayjs.Dayjs, dayjs.Dayjs]>>({});
 
@@ -185,6 +186,12 @@ export default function TaskDetailPage() {
         fetchGroupBindings()
             .then((bindings: GroupBindingInfo[]) => {
                 const binding = bindings.find(b => b.wx_group_id === task.group_id);
+                if (binding?.gm_customer_id) {
+                    setCustomerInfo({
+                        id: binding.gm_customer_id,
+                        name: binding.gm_customer_name || binding.gm_customer_id,
+                    });
+                }
                 if (binding?.store_mappings) {
                     const stores = Object.keys(binding.store_mappings);
                     setStoreOptions(stores);
@@ -396,6 +403,11 @@ export default function TaskDetailPage() {
                 size='small'
                 title={
                     <Space wrap size='small' style={{ width: '100%' }}>
+                        {customerInfo && groupIdx === 0 && (
+                            <Tag color='blue' style={{ fontSize: 13, padding: '2px 8px' }}>
+                                下单客户: {customerInfo.name} ({customerInfo.id})
+                            </Tag>
+                        )}
                         <CalendarOutlined />
                         {isEditable && !submitted ? (
                             <DatePicker
@@ -600,16 +612,21 @@ export default function TaskDetailPage() {
                                                 size='small'
                                             />
                                         </Form.Item>
-                                        <Form.Item label='备注' style={{ flex: 1, minWidth: 100, marginBottom: 0 }}>
-                                            <Input
-                                                value={item.note || ''}
-                                                onChange={(e) => updateGroupItem(groupIdx, idx, 'note', e.target.value || null)}
-                                                disabled={!isEditable || submitted}
-                                                size='small'
-                                                placeholder='无'
-                                            />
-                                        </Form.Item>
                                     </div>
+                                    {/* Row 3: 备注（单独一行） */}
+                                    {(item.note || (isEditable && !submitted)) && (
+                                        <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end' }}>
+                                            <Form.Item label='备注' style={{ flex: 1, marginBottom: 0 }}>
+                                                <Input
+                                                    value={item.note || ''}
+                                                    onChange={(e) => updateGroupItem(groupIdx, idx, 'note', e.target.value || null)}
+                                                    disabled={!isEditable || submitted}
+                                                    size='small'
+                                                    placeholder='无'
+                                                />
+                                            </Form.Item>
+                                        </div>
+                                    )}
                                 </div>
                             );
                         })}

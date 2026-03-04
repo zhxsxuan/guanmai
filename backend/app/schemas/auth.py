@@ -72,6 +72,14 @@ class GroupBindingCreateRequest(BaseModel):
     )
 
 
+class GroupBindingUpdateRequest(BaseModel):
+    wx_group_name: str | None = None
+    gm_customer_id: str | None = None
+    gm_customer_name: str | None = None
+    salemenu_ids: list[str] | None = None
+    store_mappings: dict[str, str] | None = None
+
+
 class GroupBindingResponse(BaseModel):
     id: uuid.UUID
     wx_group_id: str
