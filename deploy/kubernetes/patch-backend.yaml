@@ -1,0 +1,20 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: example
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          envFrom:
+            - secretRef:
+                name: db-credentials-secret   # 需预先在集群中手动创建，需要提供的变量信息见下文的URL
+          env:
+            - name: DATABASE_URL
+              # 关键：使用 $(VAR) 格式拼接，K8s 会自动从上方变量取值
+              value: "postgresql+asyncpg://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(POSTGRES_DATABASE)"
+            - name: REDIS_URL
+              value: "redis://$(REDIS_USER):$(REDIS_PASSWORD)@$(REDIS_HOST):$(REDIS_PORT)/$(REDIS_DATABASE)"
+            - name: JWT_SECRET_KEY
+              value: "pp6WVCdXYP2YTOAaYrw1Xos22YOzDeCVqFsM4Dhi5d4="

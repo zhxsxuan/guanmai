@@ -1,0 +1,65 @@
+# https://kubernetes.io/zh-cn/docs/tasks/manage-kubernetes-objects/kustomization/#kustomize-feature-list
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+labels:
+- includeSelectors: true
+  includeTemplates: true
+  pairs:
+    app: ${APP_NAME}
+
+commonAnnotations:
+  app.kubernetes.io/managed-by: kustomize
+  kustomize.config.k8s.io/source-repo: "unofficial/ai_order_chatbot"
+
+namespace: ai-order-chatbot
+
+patches:
+  - patch: |-
+      - op: replace
+        path: /metadata/name
+        value: ${APP_NAME}
+    target:
+      labelSelector: app=example
+  - patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/ports
+        value:
+          - containerPort: ${APP_PORT}
+            name: app
+      - op: add
+        path: /spec/template/spec/imagePullSecrets
+        value:
+          - name: qcloudregistrykey
+      
+      # 前后端互相访问时走LoadBalancer对应的ClusterIP
+      - op: add
+        path: /spec/template/spec/hostAliases
+        value:
+          - ip: "10.120.242.25"
+            hostnames:
+              - "ai.guanmai.cn"
+    target:
+      kind: Deployment
+  - patch: |-
+      - op: replace
+        path: /spec/ports
+        value:
+          - port: ${APP_PORT}
+            name: http
+            targetPort: app
+            protocol: TCP
+    target:
+      kind: Service
+
+resources:
+  - service.yaml
+  - deployment.yaml
+  - namespace.yaml
+  - ingress.yaml
+
+images:
+  - name: REPO
+    newName: ccr.ccs.tencentyun.com/${TEAM}/${PROJECT_NAME}
+    newTag: ${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+    

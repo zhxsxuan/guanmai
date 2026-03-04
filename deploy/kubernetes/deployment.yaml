@@ -1,0 +1,40 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: example
+  labels:
+    app: example
+spec:
+  selector:
+    matchLabels:
+      app: example
+  replicas: 1
+  strategy:
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 25%
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app: example
+    spec:
+      containers:
+      - name: app
+        image: REPO
+        imagePullPolicy: IfNotPresent
+        command: []
+        resources:
+          requests:
+            cpu: 100m
+            memory: 100Mi
+          limits:
+            cpu: 2
+            memory: 4Gi
+        # livenessProbe: {}
+        # readinessProbe: {}
+        env: []
+        ports: []
+        volumeMounts: []
+      volumes: []
+      restartPolicy: Always
