@@ -16,3 +16,5 @@ spec:
               value: "postgresql+asyncpg://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(POSTGRES_DATABASE)"
             - name: REDIS_URL
               value: "redis://$(REDIS_USER):$(REDIS_PASSWORD)@$(REDIS_HOST):$(REDIS_PORT)/$(REDIS_DATABASE)"
+            - name: JWT_SECRET_KEY
+              value: "pp6WVCdXYP2YTOAaYrw1Xos22YOzDeCVqFsM4Dhi5d4="
