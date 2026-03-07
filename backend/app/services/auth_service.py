@@ -70,10 +70,11 @@ class AuthService:
             .where(User.username == username, User.is_active.is_(True))
             .options(selectinload(User.merchant))
         )
-        user = result.scalar_one_or_none()
-        if user is None or not verify_password(password, user.password_hash):
-            return None
-        return user
+        users = result.scalars().all()
+        for user in users:
+            if verify_password(password, user.password_hash):
+                return user
+        return None
 
     async def register_merchant(
         self,

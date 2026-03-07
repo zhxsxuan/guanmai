@@ -31,9 +31,7 @@ class GuanmaiClient:
 
     @property
     def is_configured(self) -> bool:
-        appid = self._appid or settings.gm_appid
-        secret = self._secret or settings.gm_secret
-        return bool(appid and secret)
+        return bool(self._appid and self._secret)
 
     def _get_http(self) -> httpx.AsyncClient:
         """Get or create a persistent HTTP client."""
@@ -60,8 +58,8 @@ class GuanmaiClient:
         if not self.is_configured:
             raise RuntimeError("Guanmai API credentials not configured (GM_APPID / GM_SECRET)")
 
-        appid = self._appid or settings.gm_appid
-        secret = self._secret or settings.gm_secret
+        appid = self._appid
+        secret = self._secret
 
         client = self._get_http()
         resp = await client.post(
@@ -315,6 +313,7 @@ class GuanmaiClient:
             payload["receive_end_time"] = receive_end_time
         if remark:
             payload["remark"] = remark
+        logger.info(">>> create_order payload: %s", payload)
         result = await self._post("/order/create/1.0", payload)
         return result
 
@@ -573,7 +572,10 @@ def get_guanmai_client_for_merchant(merchant) -> GuanmaiClient:
     otherwise falls back to the global singleton.
     """
     if not merchant.gm_appid or not merchant.gm_secret:
-        return get_guanmai_client()
+        raise RuntimeError(
+            f"商户 '{merchant.name}' 未配置观麦 API 凭证 (gm_appid/gm_secret)，"
+            "请在超级管理后台编辑该商户并填写 AppID 和 Secret"
+        )
 
     key = str(merchant.id)
     if key not in _merchant_clients:

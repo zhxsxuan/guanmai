@@ -11,6 +11,7 @@ from app.api.product_router import router as product_router
 from app.api.webhook import router as webhook_router
 from app.api.order_sync_router import router as order_sync_router
 from app.config import settings
+from app.services.yjy_client import yjy_client
 
 app = FastAPI(
     title=settings.app_name,
@@ -18,6 +19,15 @@ app = FastAPI(
     docs_url="/docs",
     redoc_url="/redoc",
 )
+@app.on_event("startup")
+async def startup_event():
+    """Start background services."""
+    await yjy_client.start()
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    """Stop background services."""
+    await yjy_client.stop()
 
 # CORS
 app.add_middleware(

@@ -4,7 +4,7 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Index, Integer, String, text
+from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Index, Integer, String, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -73,6 +73,9 @@ class User(Base):
     """Operator/admin user."""
 
     __tablename__ = "users"
+    __table_args__ = (
+        UniqueConstraint("merchant_id", "username", name="uq_users_merchant_username"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
@@ -87,7 +90,7 @@ class User(Base):
         comment="所属商户",
     )
     username: Mapped[str] = mapped_column(
-        String(100), unique=True, nullable=False, comment="登录用户名"
+        String(100), nullable=False, comment="登录用户名"
     )
     password_hash: Mapped[str] = mapped_column(
         String(255), nullable=False, comment="密码哈希"
@@ -99,7 +102,7 @@ class User(Base):
         Enum(UserRole, name="user_role", native_enum=False),
         nullable=False,
         default=UserRole.OPERATOR,
-        server_default=text("'operator'"),
+        server_default=text("'OPERATOR'"),
         comment="角色",
     )
     is_active: Mapped[bool] = mapped_column(
@@ -136,10 +139,10 @@ class GroupBinding(Base):
         comment="所属商户",
     )
     wx_group_id: Mapped[str] = mapped_column(
-        String(255), nullable=False, comment="微信群 ID"
+        String(255), nullable=False, comment="微信群 wxid (如 123@chatroom)"
     )
     wx_group_name: Mapped[str] = mapped_column(
-        String(255), nullable=False, default="", server_default=text("''"), comment="微信群名称"
+        String(255), nullable=False, default="", server_default=text("''"), comment="微信群名称（仅作展示）"
     )
     gm_customer_id: Mapped[str | None] = mapped_column(
         String(100), nullable=True, comment="观麦客户 ID"

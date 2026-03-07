@@ -50,7 +50,7 @@ const STATUS_COLOR: Record<string, string> = {
     failed: 'red',
 };
 
-export default function TestAgentPage() {
+export default function ManualOrderPage() {
     const router = useRouter();
     const { message } = App.useApp();
 
@@ -96,13 +96,13 @@ export default function TestAgentPage() {
 
     useEffect(() => {
         loadBase().catch((err) => {
-            void message.error(err instanceof Error ? err.message : 'Failed to load groups.');
+            void message.error(err instanceof Error ? err.message : '加载群列表失败');
         });
     }, [loadBase, message]);
 
     useEffect(() => {
         loadData().catch((err) => {
-            void message.error(err instanceof Error ? err.message : 'Failed to load test data.');
+            void message.error(err instanceof Error ? err.message : '加载数据失败');
         });
     }, [loadData, message]);
 
@@ -141,13 +141,13 @@ export default function TestAgentPage() {
 
             setInput('');
             if (result.reply) {
-                void message.success('Agent replied.');
+                void message.success('AI 已回复');
             } else {
-                void message.info('Message accepted, no direct reply.');
+                void message.info('消息已发送，无直接回复');
             }
             await loadData();
         } catch (err) {
-            void message.error(err instanceof Error ? err.message : 'Send failed.');
+            void message.error(err instanceof Error ? err.message : '发送失败');
         } finally {
             setSending(false);
         }
@@ -159,13 +159,13 @@ export default function TestAgentPage() {
 
         // Validate file type
         if (!file.type.startsWith('image/')) {
-            void message.error('Please select an image file.');
+            void message.error('请选择一张图片');
             return;
         }
 
         // Validate size (10MB max)
         if (file.size > 10 * 1024 * 1024) {
-            void message.error('Image must be smaller than 10MB.');
+            void message.error('图片大小不能超过 10MB');
             return;
         }
 
@@ -177,6 +177,33 @@ export default function TestAgentPage() {
         e.target.value = '';
     }, [message, previewUrl]);
 
+    // Handle paste image from clipboard
+    const handlePaste = useCallback((e: ClipboardEvent) => {
+        const items = e.clipboardData?.items;
+        if (!items) return;
+        for (let i = 0; i < items.length; i++) {
+            if (items[i].type.startsWith('image/')) {
+                const file = items[i].getAsFile();
+                if (!file) continue;
+                if (file.size > 10 * 1024 * 1024) {
+                    void message.error('图片大小不能超过 10MB');
+                    return;
+                }
+                e.preventDefault();
+                if (previewUrl) URL.revokeObjectURL(previewUrl);
+                setPreviewFile(file);
+                setPreviewUrl(URL.createObjectURL(file));
+                void message.success('已粘贴图片');
+                return;
+            }
+        }
+    }, [message, previewUrl]);
+
+    useEffect(() => {
+        document.addEventListener('paste', handlePaste);
+        return () => document.removeEventListener('paste', handlePaste);
+    }, [handlePaste]);
+
     const clearPreview = useCallback(() => {
         if (previewUrl) URL.revokeObjectURL(previewUrl);
         setPreviewFile(null);
@@ -186,7 +213,7 @@ export default function TestAgentPage() {
     const onSendImage = useCallback(async () => {
         if (!previewFile) return;
         if (!canQuery) {
-            void message.warning('Select group and user first.');
+            void message.warning('请先选择群和用户');
             return;
         }
 
@@ -197,7 +224,7 @@ export default function TestAgentPage() {
             clearPreview();
             await loadData();
         } catch (err) {
-            void message.error(err instanceof Error ? err.message : 'Image upload failed.');
+            void message.error(err instanceof Error ? err.message : '图片上传失败');
         } finally {
             setUploadingImage(false);
         }
@@ -205,29 +232,29 @@ export default function TestAgentPage() {
 
     const taskColumns: ColumnsType<TestAgentTaskItem> = [
         {
-            title: 'Status',
+            title: '状态',
             dataIndex: 'status',
             width: 140,
             render: (status: string) => <Tag color={STATUS_COLOR[status] ?? 'default'}>{status}</Tag>,
         },
         {
-            title: 'Created',
+            title: '创建时间',
             dataIndex: 'created_at',
             width: 180,
             render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
         },
         {
-            title: 'Raw Text',
+            title: '原始内容',
             dataIndex: 'raw_text',
             ellipsis: true,
         },
         {
-            title: 'Action',
+            title: '操作',
             dataIndex: 'id',
             width: 90,
             render: (id: string) => (
                 <Button type="link" onClick={() => router.push(`/tasks/${id}`)}>
-                    Open
+                    查看
                 </Button>
             ),
         },
@@ -235,21 +262,17 @@ export default function TestAgentPage() {
 
     return (
         <div>
-            <Title level={3} style={{ marginTop: 0 }}>Test Agent Console</Title>
+            <Title level={3} style={{ marginTop: 0 }}>手动录单</Title>
             <Paragraph type="secondary">
-                Send text or images as a simulated WeChat user. Text replies appear immediately.
-                Image orders go through OCR → AI parsing and create tasks in the review dashboard.
-            </Paragraph>
-            <Paragraph type="secondary">
-                For your timeout flow: complete 2 rounds, then keep silent for 40 seconds.
-                A new <Text code>pending</Text> task should appear automatically.
+                当微信机器人不可用时，可通过此页面手动录入订单。支持文字和图片两种方式：
+                文字消息会由 AI 自动解析并生成审核任务，图片会经过 OCR 识别后解析为订单。
             </Paragraph>
 
             <Card size="small" style={{ marginBottom: 16 }}>
                 <Space wrap>
                     <Select
                         style={{ width: 320 }}
-                        placeholder="Select bound group"
+                        placeholder="选择微信群"
                         value={groupId || undefined}
                         onChange={setGroupId}
                         options={groups.map((g) => ({
@@ -261,34 +284,34 @@ export default function TestAgentPage() {
                         style={{ width: 200 }}
                         value={userId}
                         onChange={(e) => setUserId(e.target.value)}
-                        placeholder="Simulated user id"
+                        placeholder="用户 ID"
                     />
                     <Button
                         icon={<ReloadOutlined />}
                         loading={loading}
                         onClick={() => {
                             loadData().catch((err) => {
-                                void message.error(err instanceof Error ? err.message : 'Refresh failed.');
+                                void message.error(err instanceof Error ? err.message : '刷新失败');
                             });
                         }}
                     >
-                        Refresh
+                        刷新
                     </Button>
                 </Space>
             </Card>
 
             <Row gutter={16}>
                 <Col xs={24} xl={12}>
-                    <Card title="Conversation">
+                    <Card title="对话记录">
                         <List
                             bordered
                             size="small"
                             style={{ marginBottom: 12, height: 360, overflow: 'auto' }}
                             dataSource={chat}
-                            locale={{ emptyText: 'No messages yet.' }}
+                            locale={{ emptyText: '暂无消息' }}
                             renderItem={(item) => (
                                 <List.Item>
-                                    <Text strong>{item.role === 'assistant' ? 'Bot' : 'User'}: </Text>
+                                    <Text strong>{item.role === 'assistant' ? 'AI' : '用户'}: </Text>
                                     <Text style={{ whiteSpace: 'pre-wrap' }}>{item.content}</Text>
                                 </List.Item>
                             )}
@@ -299,7 +322,7 @@ export default function TestAgentPage() {
                             <TextArea
                                 value={input}
                                 onChange={(e) => setInput(e.target.value)}
-                                placeholder="Type message, e.g. 买3斤猪肉, 改土豆为5斤..."
+                                placeholder="输入订单内容，如：买 3 斤猪肉、改土豆为 5 斤..."
                                 autoSize={{ minRows: 2, maxRows: 4 }}
                                 onPressEnter={(e) => {
                                     if (!e.shiftKey) {
@@ -314,7 +337,7 @@ export default function TestAgentPage() {
                                 loading={sending}
                                 onClick={() => void onSend()}
                             >
-                                Send
+                                发送
                             </Button>
                         </Space.Compact>
 
@@ -371,16 +394,16 @@ export default function TestAgentPage() {
                                                 loading={uploadingImage}
                                                 onClick={() => void onSendImage()}
                                             >
-                                                Send Image
+                                                发送图片
                                             </Button>
                                             <Button onClick={clearPreview}>
-                                                Cancel
+                                                取消
                                             </Button>
                                             <Button
                                                 icon={<PictureOutlined />}
                                                 onClick={() => fileInputRef.current?.click()}
                                             >
-                                                Change
+                                                换一张
                                             </Button>
                                         </Space>
                                     </div>
@@ -397,7 +420,7 @@ export default function TestAgentPage() {
                                     <PictureOutlined style={{ fontSize: 24, color: '#999' }} />
                                     <div style={{ marginTop: 4 }}>
                                         <Text type="secondary">
-                                            Click to select an image for order parsing test
+                                            点击选择图片，或直接 Ctrl+V 粘贴图片
                                         </Text>
                                     </div>
                                 </div>
@@ -407,7 +430,7 @@ export default function TestAgentPage() {
                 </Col>
 
                 <Col xs={24} xl={12}>
-                    <Card title="Related Tasks">
+                    <Card title="相关任务">
                         <Table<TestAgentTaskItem>
                             rowKey="id"
                             columns={taskColumns}
@@ -419,6 +442,6 @@ export default function TestAgentPage() {
                     </Card>
                 </Col>
             </Row>
-        </div>
+        </div >
     );
 }

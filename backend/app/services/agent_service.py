@@ -645,13 +645,16 @@ async def _handle_create_order(
     if not items_raw:
         return "未检测到商品信息，请发送商品名称和数量。"
 
-    # Normalize items
+    # Normalize items (skip zero/null quantity — empty rows from OCR/LLM)
     normalized: list[dict[str, Any]] = []
     for item in items_raw:
+        qty = item.get("quantity")
+        if qty is None or qty == 0:
+            continue
         normalized.append(
             {
                 "raw_name": item.get("raw_name", ""),
-                "quantity": item.get("quantity"),
+                "quantity": qty,
                 "unit": item.get("unit"),
                 "suggest_sku_id": None,
                 "suggest_sku_name": None,
@@ -660,6 +663,9 @@ async def _handle_create_order(
                 "store_name": item.get("store_name", "默认") or "默认",
             }
         )
+
+    if not normalized:
+        return "未检测到有效商品（所有商品数量为空），请重新发送。"
 
     # Get group binding
     filters = [GroupBinding.wx_group_id == group_id]
@@ -878,10 +884,13 @@ async def _handle_add_items(
 
     normalized: list[dict[str, Any]] = []
     for item in new_items_raw:
+        qty = item.get("quantity")
+        if qty is None or qty == 0:
+            continue
         normalized.append(
             {
                 "raw_name": item.get("raw_name", ""),
-                "quantity": item.get("quantity"),
+                "quantity": qty,
                 "unit": item.get("unit"),
                 "suggest_sku_id": None,
                 "suggest_sku_name": None,
@@ -891,6 +900,9 @@ async def _handle_add_items(
                 "receive_date": receive_date,
             }
         )
+
+    if not normalized:
+        return "未检测到有效商品（所有商品数量为空），请指定商品和数量。"
 
     filters2 = [GroupBinding.wx_group_id == group_id]
     if merchant_id:

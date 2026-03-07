@@ -92,45 +92,27 @@ async def notify_wechat_group(
     content: str,
     at: list[str] | None = None,
 ) -> bool:
-    """Send a message to a WeChat group via operator's /webhook/send API.
+    """Send a message to a WeChat group via Youjiyun WebSocket.
 
     Args:
-        session: Group name (session name in operator)
+        session: Group wxid (e.g. 123456@chatroom) or Friend wxid
         content: Message text to send
-        at: Optional list of user names to @
+        at: Optional list of user wxids to @
 
     Returns:
-        True if message was queued successfully.
+        True if message was sent successfully via WebSocket.
     """
-    if not settings.operator_url:
-        logger.warning("operator_url not configured, cannot send reply")
+    from app.services.yjy_client import yjy_client
+    
+    if not yjy_client.is_configured:
+        logger.warning("Youjiyun API not configured, cannot send reply to %s", session)
         return False
 
-    url = f"{settings.operator_url.rstrip('/')}/webhook/send"
-    payload = {"session": session, "content": content}
-    if at:
-        payload["at"] = at  # type: ignore[assignment]
-
-    try:
-        async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:
-            # Retry up to 3 times with delay (operator may be busy)
-            for attempt in range(3):
-                resp = await client.post(url, json=payload)
-                if resp.status_code in (200, 202):
-                    logger.info("Reply sent to group '%s': %s", session, content[:60])
-                    return True
-                if resp.status_code >= 500 and attempt < 2:
-                    import asyncio
-                    await asyncio.sleep(1.0 * (attempt + 1))
-                    logger.info("Retrying operator send (attempt %d, status=%d)", attempt + 2, resp.status_code)
-                    continue
-                logger.warning("operator reply failed: status=%d url=%s body=%s",
-                               resp.status_code, url, resp.text[:200])
-                return False
-    except Exception as e:
-        logger.warning("Failed to send reply to operator: %s", e)
-        return False
-
+    return await yjy_client.send_text(
+        friends=[session],
+        content=content,
+        at_user_list=at
+    )
 
 # ── 1. Original direct webhook ────────────────────────────────────────
 

@@ -13,7 +13,6 @@ import {
     Divider,
     Empty,
     Form,
-    Image,
     Input,
     InputNumber,
     Popconfirm,
@@ -34,6 +33,7 @@ import { TaskStatus } from '@/types';
 import type { GroupBindingInfo } from '@/types/auth';
 import { confirmTask, fetchTask, updateTask, fetchGroupBindings } from '@/services/api';
 import { ManualSkuDialog } from '../components/ManualSkuDialog';
+import { ImageViewer } from '../components/ImageViewer';
 
 const { Title, Text } = Typography;
 
@@ -89,6 +89,8 @@ function mapParsedToHumanItem(item: ParsedItem): HumanEditItem {
         quantity: item.quantity ?? 0,
         unit: item.unit ?? '斤',
         unit_price: item.unit_price ?? null,
+        sale_unit: item.sale_unit ?? null,
+        unit_warning: item.unit_warning ?? false,
         note: item.note ?? null,
     };
 }
@@ -594,13 +596,21 @@ export default function TaskDetailPage() {
                                             />
                                         </Form.Item>
                                         <Form.Item label='单位' style={{ width: 70, marginBottom: 0 }}>
-                                            <Input
-                                                value={item.unit}
-                                                onChange={(e) => updateGroupItem(groupIdx, idx, 'unit', e.target.value)}
-                                                disabled={!isEditable || submitted}
-                                                size='small'
-                                            />
+                                            <Tooltip title={item.unit_warning ? `⚠ 系统单位: ${item.sale_unit}` : undefined} color='orange' open={item.unit_warning ? undefined : false}>
+                                                <Input
+                                                    value={item.unit}
+                                                    onChange={(e) => updateGroupItem(groupIdx, idx, 'unit', e.target.value)}
+                                                    disabled={!isEditable || submitted}
+                                                    size='small'
+                                                    status={item.unit_warning ? 'warning' : undefined}
+                                                />
+                                            </Tooltip>
                                         </Form.Item>
+                                        {item.unit_warning && (
+                                            <Tag color='orange' style={{ fontSize: 11, lineHeight: '20px', height: 22, alignSelf: 'center' }}>
+                                                ⚠ 系统: {item.sale_unit}
+                                            </Tag>
+                                        )}
                                         <Form.Item label='单价' style={{ width: 90, marginBottom: 0 }}>
                                             <InputNumber
                                                 min={0}
@@ -720,10 +730,9 @@ export default function TaskDetailPage() {
                         {task.raw_media_url ? (
                             <>
                                 <Divider plain>原始图片</Divider>
-                                <Image
+                                <ImageViewer
                                     src={task.raw_media_url.startsWith('/') ? `http://localhost:8000${task.raw_media_url}` : task.raw_media_url}
                                     alt='raw'
-                                    style={{ maxWidth: '100%' }}
                                 />
                             </>
                         ) : null}
@@ -834,12 +843,20 @@ export default function TaskDetailPage() {
                                                     />
                                                 </Form.Item>
                                                 <Form.Item label='单位' style={{ width: 90, marginBottom: 0 }}>
-                                                    <Input
-                                                        value={item.unit}
-                                                        onChange={(e) => updateSingleItem(idx, 'unit', e.target.value)}
-                                                        disabled={!isEditable}
-                                                    />
+                                                    <Tooltip title={item.unit_warning ? `⚠ 系统单位: ${item.sale_unit}` : undefined} color='orange' open={item.unit_warning ? undefined : false}>
+                                                        <Input
+                                                            value={item.unit}
+                                                            onChange={(e) => updateSingleItem(idx, 'unit', e.target.value)}
+                                                            disabled={!isEditable}
+                                                            status={item.unit_warning ? 'warning' : undefined}
+                                                        />
+                                                    </Tooltip>
                                                 </Form.Item>
+                                                {item.unit_warning && (
+                                                    <Tag color='orange' style={{ fontSize: 11, lineHeight: '20px', height: 22, alignSelf: 'center' }}>
+                                                        ⚠ 系统: {item.sale_unit}
+                                                    </Tag>
+                                                )}
                                                 <Form.Item label='单价' style={{ width: 120, marginBottom: 0 }}>
                                                     <InputNumber
                                                         min={0}

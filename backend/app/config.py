@@ -46,12 +46,13 @@ class Settings(BaseSettings):
     ocr_api_key: str = ""       # Falls back to llm_api_key
     ocr_model: str = ""         # Falls back to llm_model
 
-    # Guanmai OpenAPI
-    gm_appid: str = ""
-    gm_secret: str = ""
 
-    # Guanmai Account SSO
-    gm_account_api_url: str = "https://station.guanmai.cn"
+
+    # Youjiyun WeChat Bot API
+    yjy_access_key: str = ""
+    yjy_access_secret: str = ""
+    yjy_robot_key: str = ""
+    yjy_api_url: str = "https://www.yjiyun.com"
 
     # Operator (wxbot) — for sending messages back to WeChat groups
     operator_url: str = "http://127.0.0.1:8765"  # operator HTTP API base URL

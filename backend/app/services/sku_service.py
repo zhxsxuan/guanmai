@@ -77,7 +77,7 @@ class SKUMatcher:
             confidence: float  (0.0 - 1.0)
         """
         if not raw_name or not self._skus:
-            return {"gm_sku_id": None, "sku_name": None, "confidence": 0.0}
+            return {"gm_sku_id": None, "sku_name": None, "confidence": 0.0, "sale_unit": None}
 
         query = raw_name.strip().lower()
 
@@ -89,6 +89,7 @@ class SKUMatcher:
                 "sku_name": sku.name,
                 "confidence": 0.95,
                 "sale_price": sku.sale_price,
+                "sale_unit": sku.sale_unit,
             }
 
         # Layer 2: Contains match — require >=2 char overlap
@@ -116,6 +117,7 @@ class SKUMatcher:
                 "sku_name": best_contains.name,
                 "confidence": round(best_contains_score, 2),
                 "sale_price": best_contains.sale_price,
+                "sale_unit": best_contains.sale_unit,
             }
 
         # Layer 3: Edit distance — stricter threshold for short strings
@@ -139,10 +141,11 @@ class SKUMatcher:
                 "sku_name": best_edit.name,
                 "confidence": round(min(confidence, 0.75), 2),
                 "sale_price": best_edit.sale_price,
+                "sale_unit": best_edit.sale_unit,
             }
 
         # No match
-        return {"gm_sku_id": None, "sku_name": None, "confidence": 0.0, "sale_price": None}
+        return {"gm_sku_id": None, "sku_name": None, "confidence": 0.0, "sale_price": None, "sale_unit": None}
 
     def match_top_candidates(self, raw_name: str, n: int = 5) -> list[dict[str, Any]]:
         """Return top N SKU candidates from all matching layers.
@@ -165,6 +168,7 @@ class SKUMatcher:
                 "sku_name": sku.name,
                 "confidence": 0.95,
                 "sale_price": sku.sale_price,
+                "sale_unit": sku.sale_unit,
                 "match_type": "exact",
             })
             seen_ids.add(sku.gm_sku_id)
@@ -189,6 +193,7 @@ class SKUMatcher:
                         "sku_name": sku.name,
                         "confidence": round(score, 2),
                         "sale_price": sku.sale_price,
+                        "sale_unit": sku.sale_unit,
                         "match_type": "contains",
                     })
                     seen_ids.add(sku.gm_sku_id)
@@ -219,6 +224,7 @@ class SKUMatcher:
                 "sku_name": sku.name,
                 "confidence": round(min(confidence, 0.75), 2),
                 "sale_price": sku.sale_price,
+                "sale_unit": sku.sale_unit,
                 "match_type": "edit_distance",
             })
 

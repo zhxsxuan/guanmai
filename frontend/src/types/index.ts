@@ -16,6 +16,8 @@ export interface ParsedItem {
     suggest_sku_name: string | null;
     confidence: number;
     unit_price: number | null;
+    sale_unit: string | null;
+    unit_warning?: boolean;
     note: string | null;
 }
 
@@ -47,6 +49,8 @@ export interface HumanEditItem {
     quantity: number;
     unit: string;
     unit_price: number | null;
+    sale_unit?: string | null;
+    unit_warning?: boolean;
     note: string | null;
 }
 

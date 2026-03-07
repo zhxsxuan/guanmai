@@ -410,6 +410,7 @@ async def match_and_rerank_items(
             item["suggest_sku_name"] = best["sku_name"]
             item["confidence"] = best["confidence"]
             item["unit_price"] = best.get("sale_price")
+            item["sale_unit"] = best.get("sale_unit")
         else:
             needs_rerank_indices.append(idx)
 
@@ -424,14 +425,17 @@ async def match_and_rerank_items(
                 sku_id = sel.get("sku_id")
                 if sku_id:
                     price = None
+                    sale_unit = None
                     for c in items[orig_idx].get("candidates", []):
                         if c["gm_sku_id"] == sku_id:
                             price = c.get("sale_price")
+                            sale_unit = c.get("sale_unit")
                             break
                     items[orig_idx]["suggest_sku_id"] = sku_id
                     items[orig_idx]["suggest_sku_name"] = sel.get("sku_name")
                     items[orig_idx]["confidence"] = float(sel.get("confidence", 0.85))
                     items[orig_idx]["unit_price"] = price
+                    items[orig_idx]["sale_unit"] = sale_unit
                 else:
                     # LLM can occasionally reject all candidates for generic names
                     # (e.g. "猪肉" vs "猪肉末"), even when traditional matching is strong.
@@ -443,6 +447,7 @@ async def match_and_rerank_items(
                         items[orig_idx]["suggest_sku_name"] = best["sku_name"]
                         items[orig_idx]["confidence"] = best["confidence"]
                         items[orig_idx]["unit_price"] = best.get("sale_price")
+                        items[orig_idx]["sale_unit"] = best.get("sale_unit")
                         logger.info(
                             "LLM rejected item idx=%d, fallback to top candidate %s (%.2f)",
                             orig_idx,
@@ -463,6 +468,63 @@ async def match_and_rerank_items(
     for item in items:
         item.pop("candidates", None)
 
+    # Retry unmatched items that have parenthesized content in raw_name:
+    # Strip parentheses, re-match base name, move parenthesized part to note
+    import re
+    _PAREN_RE = re.compile(r'[(\uff08](.+?)[)\uff09]')
+
+    retry_indices = [
+        i for i, item in enumerate(items)
+        if _PAREN_RE.search(item.get("raw_name", ""))
+        and float(item.get("confidence", 0)) < fallback_threshold
+    ]
+    if retry_indices:
+        from app.services.sku_service import load_sku_catalog, SKUMatcher
+        retry_skus = await load_sku_catalog(
+            db, customer_id=customer_id, salemenu_ids=salemenu_ids,
+        )
+        if retry_skus:
+            retry_matcher = SKUMatcher(retry_skus)
+            for idx in retry_indices:
+                raw = items[idx].get("raw_name", "")
+                base_name = _PAREN_RE.sub("", raw).strip()
+                if not base_name:
+                    continue
+                paren_parts = _PAREN_RE.findall(raw)
+                paren_text = "、".join(paren_parts)
+
+                result = retry_matcher.match(base_name)
+                new_conf = float(result.get("confidence", 0))
+                old_conf = float(items[idx].get("confidence", 0))
+
+                if new_conf > old_conf and result.get("gm_sku_id"):
+                    items[idx]["suggest_sku_id"] = result["gm_sku_id"]
+                    items[idx]["suggest_sku_name"] = result["sku_name"]
+                    items[idx]["confidence"] = new_conf
+                    items[idx]["unit_price"] = result.get("sale_price")
+                    items[idx]["sale_unit"] = result.get("sale_unit")
+                    # Append parenthesized content to note
+                    existing_note = items[idx].get("note") or ""
+                    items[idx]["note"] = (
+                        f"{existing_note}; {paren_text}" if existing_note
+                        else paren_text
+                    )
+                    logger.info(
+                        "Parenthesis retry: '%s' -> base='%s' matched %s (%.2f), note='%s'",
+                        raw, base_name, result["sku_name"], new_conf, paren_text,
+                    )
+
+    # Detect unit mismatch: compare user unit vs SKU sale_unit
+    for item in items:
+        user_unit = (item.get("unit") or "").strip()
+        sku_unit = (item.get("sale_unit") or "").strip()
+        if user_unit and sku_unit and user_unit != sku_unit:
+            item["unit_warning"] = True
+            logger.debug(
+                "Unit mismatch for '%s': user='%s', sku='%s'",
+                item.get("raw_name", ""), user_unit, sku_unit,
+            )
+
     matched = sum(1 for item in items if item.get("suggest_sku_id"))
     logger.info("SKU matching+reranking: %d/%d items matched", matched, len(items))
     return items
@@ -480,11 +542,13 @@ def _apply_fallback(
             items[idx]["suggest_sku_name"] = best["sku_name"]
             items[idx]["confidence"] = best["confidence"]
             items[idx]["unit_price"] = best.get("sale_price")
+            items[idx]["sale_unit"] = best.get("sale_unit")
         else:
             items[idx]["suggest_sku_id"] = None
             items[idx]["suggest_sku_name"] = None
             items[idx]["confidence"] = 0.0
             items[idx]["unit_price"] = None
+            items[idx]["sale_unit"] = None
 
 
 def _is_reliable_top_candidate(
@@ -910,9 +974,14 @@ async def parse_order_task(task_id: str) -> None:
             def _normalize_items(raw_items: list[dict]) -> list[dict]:
                 normalized: list[dict] = []
                 for item in raw_items:
+                    # Skip items with zero or null quantity (empty rows from OCR/LLM)
+                    qty = item.get("quantity")
+                    if qty is None or qty == 0:
+                        logger.debug("Skipping item with zero/null quantity: %s", item.get("raw_name", ""))
+                        continue
                     normalized.append({
                         "raw_name": item.get("raw_name", ""),
-                        "quantity": item.get("quantity"),
+                        "quantity": qty,
                         "unit": item.get("unit"),
                         "store_name": item.get("store_name"),
                         "receive_date": item.get("receive_date"),

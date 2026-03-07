@@ -46,7 +46,7 @@ function AppShell({ children }: { children: React.ReactNode }) {
     {
       key: '/test-agent',
       icon: <MessageOutlined />,
-      label: 'Test Agent',
+      label: '手动录单',
     },
     {
       key: '/customers',

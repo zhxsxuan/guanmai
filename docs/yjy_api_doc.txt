@@ -1,0 +1,2206 @@
+有机云微信机器人 API 文档 
+
+目录 
+
+有机云微信机器人 API 文档 ................................................................................................................................. 1 
+
+http 接口 ..................................................................................................................................................................... 3 
+
+1.0.通用请求参数说明 ................................................................................................................................... 3 
+
+1.1.获取机器人列表 ....................................................................................................................................... 4 
+
+1.2.好友列表查询 ............................................................................................................................................ 6 
+
+1.3.群列表查询 .............................................................................................................................................. 10 
+
+1.4.群成员列表查询 ..................................................................................................................................... 14 
+
+websocket 接口文档 ............................................................................................................................................. 19 
+
+2.0.通用请求参数说明 ................................................................................................................................. 19 
+
+2.1.建立 websocket 连接 ............................................................................................................................ 19 
+
+2.2.心跳包 ....................................................................................................................................................... 20 
+
+2.3.消息订阅 ................................................................................................................................................... 20 
+
+2.4.联系人变更 .............................................................................................................................................. 21 
+
+2.5.文本消息推送 .......................................................................................................................................... 24 
+
+2.6.文本消息发送 .......................................................................................................................................... 26 
+
+2.7.图片消息发送 .......................................................................................................................................... 27 
+
+2.8. App 消息发送（链接） ...................................................................................................................... 28 
+
+2.9.发送视频 ................................................................................................................................................... 29 
+
+2.10. 发送文件 ............................................................................................................................................... 29 
+
+ 
+ 
+ 
+2.11.群成员变更 ............................................................................................................................................ 29 
+
+2.12.微信被动退出 ....................................................................................................................................... 30 
+
+2.13.登录消息推送 ....................................................................................................................................... 30 
+
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+http 接口 
+
+1.0.通用请求参数说明 
+
+HTTP 参数说明: 
+
+1 如果接口没有特殊说明，HTTP 传递采用 http header 使用 Content-Type: application/x-www-
+
+form.urlencoded 方式 
+
+2 编码统一使用 UTF-8 
+
+3 对传 JSON 的使用 header Content-Type: application/json;charset=UTF-8 
+
+•  所有的请求都必须携带以下参数 
+
+请求时 将 token 通过 http 增加 header 的方式传递 token:"eaa9c935b5b27c231a8b0c323feb1361" 
+
+登陆授权 http 接口 
+
+测试环境:https://test.yjiyun.com 
+
+生产环境:https://www.yjiyun.com 
+
+accessKey: 有机云后台账号 
+
+accessSecret 有机云后台账号对应的密码 
+
+•  基础描述： 
+
+说明: 用户认证授权接口 
+
+URL: /robotapi/client/auth 
+
+Request method: POST 
+
+•  请求参数： 
+
+ 
+ 
+ 
+名称 
+
+类型 
+
+必须  示例值 
+
+描述 
+
+accessKey 
+
+String 
+
+是 
+
+user1 
+
+授权 accessKey 
+
+accessSecret 
+
+String 
+
+是 
+
+Q3KR21ME 
+
+授权登录的密钥 
+
+response 示例: 
+
+{ 
+
+"code": "0", 
+
+"msg": "OK", 
+
+"data": { 
+
+"createTime": 1530537138000,//创建时间 
+
+"expireMinutes": 1451,//过期时间,单位分钟 
+
+"accessToken": "eaa9c935b5b27c231a8b0c323feb1361", 
+
+"username": "user1" 
+
+} 
+
+} 
+
+备注：accessToken 和 token 是一致的 
+
+1.1.获取机器人列表 
+
+•  基础描述： 
+
+说明: 获取机器人列表 
+
+URL: /robotapi/robot/list 
+
+Request method: POST 
+
+•  response 示例: 
+
+{ 
+
+"msg": "OK", 
+
+"code": "0", 
+
+ 
+ 
+"model": [{ 
+
+"lastLoginTime": "2018-03-06 20:34:31", 
+
+"aliasName": "123213", 
+
+"robotKey": "03f16c3b9b6a46108c38b9f2aa49b27b", 
+
+"headImg": "http://1wx.qlF0u1g/132", 
+
+"robotStatus": 2, 
+
+"nickName": "第三方的身份", 
+
+"wxid": "ewrewr", 
+
+      "clientCode":"xiaoa" 
+
+}, 
+
+{ 
+
+"lastLoginTime": "2018-03-06 15:19:46", 
+
+"aliasName": "123123244PL", 
+
+"robotKey": "14f87f84f2ea4dd6aaed8fc56cc74a44", 
+
+"headImg": "http://1wx.qlog.g/132", 
+
+"robotStatus": 2, 
+
+"nickName": "heihei", 
+
+"wxid": "qerwerwr", 
+
+      "clientCode":"xiaoa" 
+
+}, 
+
+{ 
+
+"lastLoginTime": "2018-03-07 11:40:33", 
+
+"aliasName": "L888888666666-B", 
+
+"robotKey": "cfb3e2c2686d437ab1109cd63b87ea48", 
+
+"headImg": "http://sdwx.qlofG7I/132", 
+
+"robotStatus": 2, 
+
+"nickName": "六了个八", 
+
+"wxid": "wxid_140vvcr24pre22", 
+
+      "clientCode":"xiaoa" 
+
+} 
+
+] 
+
+} 
+
+说明: robotStatus: 0 初始化 1 在线，2 离线 3 封号禁止登录 4 被踢出登录 
+
+ 
+1.2.好友列表查询 
+
+•  基础描述： 
+
+说明: 好友列表查询 
+
+URL: /robotapi/friend/list 
+
+Request method: POST 
+
+•  请求参数： 
+
+名称 
+
+类型 
+
+必须  示例值 
+
+描述 
+
+String 
+
+是 
+
+cfb3e2c2686d437ab1109cd63b87ea48 
+
+机器人 robotKey 
+
+查询总数 
+
+偏移量 
+
+r 
+
+n 
+
+Integer  是 
+
+50 
+
+offset 
+
+Integer  是 
+
+0 
+
+•  response 示例: 
+
+{ 
+
+"msg": "OK", 
+
+"code": "0", 
+
+"offset": 0, 
+
+"count": 10, 
+
+"model": [{ 
+
+"remarkPyFull": "", 
+
+"country": "CN", 
+
+"city": "Guangzhou", 
+
+"signature": "广州有咨询！", 
+
+"displayName": "社群管家-小云", 
+
+"fullPy": "shequnguanjia-xiaoyun", 
+
+"remarkName": "", 
+
+"contactType": 1, 
+
+"wxid": "wxid_qd5wpcj6xnlf22", 
+
+ 
+"isActive": "0", 
+
+"shortPy": "", 
+
+"province": "Guangdong", 
+
+"displayCountry": "", 
+
+"msgNotifyStatus": 1, 
+
+"isFriend": 1, 
+
+"id": 694, 
+
+"modifyVersion": 1, 
+
+"headHDImg": "http://wx.qlogqw/0", 
+
+"isTopSession": 0, 
+
+"aliasName": "", 
+
+"headImg": "http://wx.qlon/mmKTbqw/132", 
+
+"nickName": "社群管家-小云", 
+
+"sex": "2", 
+
+"updateTime": "2018-03-07 11:40:34", 
+
+"displayCity": "", 
+
+"robotId": 8, 
+
+"robotKey": "cfb3e2c2686d437ab1109cd63b87ea48", 
+
+"friendType": "Friend", 
+
+"displayProvince": "", 
+
+"createTime": "2018-03-07 11:40:34", 
+
+"showGroupChatDisplayName": 0, 
+
+"remarkPyShort": "", 
+
+"isSelf": 0, 
+
+"status": 1 
+
+}, 
+
+{ 
+
+"remarkPyFull": "", 
+
+"country": "", 
+
+"city": "", 
+
+"signature": "", 
+
+"displayName": "五常好大米客服-小云", 
+
+"fullPy": "wuchanghaodamikefu-xiaoyun", 
+
+"remarkName": "", 
+
+"contactType": 1, 
+
+"wxid": "wxid_derfn5co3nox12", 
+
+"isActive": "0", 
+
+"shortPy": "", 
+
+"province": "", 
+
+"displayCountry": "", 
+
+"msgNotifyStatus": 1, 
+
+"isFriend": 1, 
+
+"id": 697, 
+
+"modifyVersion": 1, 
+
+"headHDImg": "http://wx.qlopNXk/0", 
+
+"isTopSession": 0, 
+
+"aliasName": "yjxy8811", 
+
+"headImg": "http://wx.qk/132", 
+
+"nickName": "五常好大米客服-小云", 
+
+"sex": "0", 
+
+"updateTime": "2018-03-07 11:40:34", 
+
+"displayCity": "", 
+
+"robotId": 8, 
+
+"robotKey": "cfb3e2c2686d437ab1109cd63b87ea48", 
+
+"friendType": "Friend", 
+
+"displayProvince": "", 
+
+"createTime": "2018-03-07 11:40:34", 
+
+"showGroupChatDisplayName": 0, 
+
+"remarkPyShort": "", 
+
+"isSelf": 0, 
+
+"status": 1 
+
+}, 
+
+{ 
+
+"remarkPyFull": "", 
+
+"country": "", 
+
+"city": "", 
+
+"signature": "", 
+
+"displayName": "绝里花", 
+
+"fullPy": "juelihua", 
+
+"remarkName": "", 
+
+"contactType": 1, 
+
+"wxid": "wxid_p7wkg7soc4cf12", 
+
+"isActive": "0", 
+
+"shortPy": "", 
+
+"province": "", 
+
+"displayCountry": "", 
+
+"msgNotifyStatus": 1, 
+
+"isFriend": 1, 
+
+"id": 698, 
+
+"modifyVersion": 1, 
+
+"headHDImg": "http://wx.qlWU/0", 
+
+"isTopSession": 0, 
+
+"aliasName": "yjxy882", 
+
+"headImg": "http://wx.qlWU/132", 
+
+"nickName": "绝里花", 
+
+"sex": "0", 
+
+"updateTime": "2018-03-07 11:40:34", 
+
+"displayCity": "", 
+
+"robotId": 8, 
+
+"robotKey": "cfb3e2c2686d437ab1109cd63b87ea48", 
+
+"friendType": "Friend", 
+
+"displayProvince": "", 
+
+"createTime": "2018-03-07 11:40:34", 
+
+"showGroupChatDisplayName": 0, 
+
+"remarkPyShort": "", 
+
+"isSelf": 0, 
+
+"status": 1 
+
+} 
+
+] 
+
+} 
+
+返回参数说明: 
+
+名称 
+
+类型 
+
+必须  示例值 
+
+描述 
+
+displayName 
+
+String 
+
+否  绝里花 
+
+显示的昵称 
+
+ 
+nickName 
+
+String 
+
+是  绝里花 
+
+好友昵称 
+
+wxid 
+
+String 
+
+是 
+
+wxid_7c0o76lzcioa22 
+
+联系人的 wxid 
+
+headImg 
+
+String 
+
+是 
+
+http://wx.qlWU/0 
+
+头像路径 
+
+contactType 
+
+Integer  是 
+
+1 
+
+类型 : 1 好友 2 群 
+
+isFriend 
+
+Integer  是 
+
+1 
+
+是否是好友 1 是 0 否 
+
+friendType 
+
+String 
+
+是 
+
+Friend 
+
+Friend:好友 Group:群 
+
+createTime 
+
+String 
+
+是 
+
+2018-03-07 11:40:34 
+
+创建时间 
+
+sex 
+
+Integer  是 
+
+0 
+
+0 未知 1 男 2 女 
+
+signature 
+
+String 
+
+是  花儿好 
+
+签名 
+
+status 
+
+Integer  是 
+
+1 
+
+1 正常 0 删除 
+
+displayCountry 
+
+String 
+
+是  中国 
+
+displayProvince 
+
+String 
+
+是  广东 
+
+displayCity 
+
+String 
+
+是  广州 
+
+国家 
+
+省份 
+
+城市 
+
+1.3.群列表查询 
+
+•  基础描述： 
+
+说明: 好友列表查询 
+
+URL: /robotapi/group/list 
+
+Request method: POST application/x-www-form-urlencoded 
+
+ 
+描述 
+
+机器人
+
+robotKey 
+
+是否查询所有
+
+状态的群数据
+
+（包括机器人
+
+离群),默认
+
+为:0 仅查询机
+
+器人在群内的
+
+数据 
+
+查询总数 
+
+偏移量 
+
+•  请求参数： 
+
+名称 
+
+类型 
+
+必须 示例值 
+
+r 
+
+String  是  cfb3e2c2686d437ab1109cd63b87ea48 
+
+isFindAllStatus  Integer  否  1 
+
+n 
+
+Integer  是  50 
+
+offset 
+
+Integer  是  0 
+
+•  response 示例: 
+
+{ 
+
+"msg": "OK", 
+
+"code": "0", 
+
+"offset": 0, 
+
+"count": 200, 
+
+"model": [{ 
+
+"friendScene": 0, 
+
+"remarkPyFull": "", 
+
+"country": "", 
+
+"city": "", 
+
+"signature": "", 
+
+"displayName": "临时群发", 
+
+"fullPy": "linshiqunfa", 
+
+"remarkName": "", 
+
+"contactType": 2, 
+
+"wxid": "10653142409@chatroom", 
+
+"isActive": "0", 
+
+"memberNum": 6, 
+
+"isLbs": 0, 
+
+"groupMemberCount": 6, 
+
+"isShake": 0, 
+
+"shortPy": "", 
+
+"province": "", 
+
+"displayCountry": "", 
+
+"members": 
+
+"wxid_zypax38blvgc21;linyongtan;wxid_e2gekz3vqjat21;wxid_wr5c144hm9tk22;wxid_6poniqgyijgz1
+
+2;wxid_5vyp951bb94712", 
+
+"msgNotifyStatus": 1, 
+
+"isFriend": 0, 
+
+"id": 3109944, 
+
+"modifyVersion": 2, 
+
+"headHDImg": "", 
+
+"isTopSession": 0, 
+
+"aliasName": "", 
+
+"headImg": 
+
+"http://wx.qlogo.cn/mmcrhead/ZgwqrI4PBQULesQUejMvsNicmibIvF4EC84YmO6bUpqnFlbAKnpxPZl59ic0O
+
+aYeTkzhuHKbmyXGDBSe7qMJLddSdLgb2qiasQBT/0", 
+
+"groupOwner": "juelihua", 
+
+"nickName": "临时群发", 
+
+"sex": "0", 
+
+"updateTime": "2018-12-25 18:35:13", 
+
+"uiConType": 0, 
+
+"displayCity": "", 
+
+"robotId": 4853, 
+
+"robotKey": "86a66a6cd3d34ae8bf9e3a61ee297799", 
+
+"friendType": "Group", 
+
+"isBlack": 0, 
+
+"displayProvince": "", 
+
+"createTime": "2018-12-05 17:27:46", 
+
+"showGroupChatDisplayName": 0, 
+
+"uiType": 2, 
+
+"remarkPyShort": "", 
+
+"chatState": 0, 
+
+"isSelf": 0, 
+
+"status": 1 
+
+}] 
+
+} 
+
+返回参数说明: 
+
+名称 
+
+类型 
+
+必须  示例值 
+
+描述 
+
+displayName 
+
+String  否  临时群发 
+
+显示的昵称 
+
+nickName 
+
+String  是  临时群发 
+
+群昵称 
+
+wxid 
+
+String  是 
+
+10653142409@chatroom 
+
+联系人的 wxid 
+
+headImg 
+
+String  是 
+
+http://wx.qlWU/0 
+
+头像路径 
+
+contactType 
+
+Integer  是 
+
+2 
+
+类型 : 1 好友 2 群  
+
+isFriend 
+
+Integer  是 
+
+0 
+
+是否是好友 1 是 0 否 
+
+friendType 
+
+String  是 
+
+Group 
+
+Friend:好友 Group:群 
+
+createTime 
+
+String  是 
+
+2018-03-07 11:40:34 
+
+创建时间 
+
+status 
+
+Integer  是 
+
+1 
+
+1 正常 0 删除 
+
+groupOwner 
+
+String  是 
+
+juelihua 
+
+群主 wxid 
+
+groupMemberCount 
+
+Integer  是 
+
+6 
+
+群人员总数 
+
+ 
+1.4.群成员列表查询 
+
+•  基础描述： 
+
+说明: 获取一个群的群成员列表 
+
+URL: /robotapi/group/members 
+
+Request method: GET 
+
+•  请求参数： 
+
+名称 
+
+类型 
+
+必须 示例值 
+
+描述 
+
+r 
+
+g 
+
+String  是  5c8f76e4291811e8afc6b5e0c180a054 
+
+机器人 robotKey 
+
+String  是  460940x403@chatroom 
+
+群的 groupWxid 
+
+status 
+
+Integer  是  1 
+
+offset 
+
+Integer  是  0 
+
+群成员离群状态 1 在
+
+群内 0 离群 
+
+偏移量，从第几个开
+
+始查 
+
+n 
+
+Integer  是  30 
+
+分页查询数量 
+
+•  response 示例: 
+
+{ 
+
+    "msg":"OK", 
+
+    "code":"0", 
+
+    "whereCount":2, 
+
+    "offset":0, 
+
+    "count":30, 
+
+    "model":[ 
+
+        { 
+
+            "remarkPyFull":"", 
+
+ 
+            "country":"CN", 
+
+            "city":"Guangzhou", 
+
+            "signature":"没有你夏天不完整", 
+
+            "groupId":191768, 
+
+            "groupWxid":"4538739502@chatroom", 
+
+            "fullPy":"tiantiantian", 
+
+            "remarkName":"", 
+
+            "wxid":"wxid_wzd1ic9i01lw22", 
+
+            "groupDisplayName":"甜甜甜", 
+
+            "shortPy":"", 
+
+            "province":"Guangdong", 
+
+            "isOwner":1, 
+
+            "displayCountry":"中国", 
+
+            "isManager":1, 
+
+            "isFriend":1, 
+
+            "id":22270, 
+
+"headHDImg":"http://wx.qlogo.cn/mmhead/ver_1/vzwbQyWgJ4tFibdhh8mBiaVFJer5WTfUu387m8oKHlzX5
+
+aM67QSGibB9cPzyKkYGlk3RkKkLxnBwribNnqKY6RhQoCI7tKllqic3nc6MQavqulKs/0", 
+
+            "aliasName":"icecream-0526", 
+
+            "encodeUserName":"", 
+
+            "groupShowName":"甜甜甜", 
+
+"headImg":"http://wx.qlogo.cn/mmhead/ver_1/vzwbQyWgJ4tFibdhh8mBiaVFJer5WTfUu387m8oKHlzX5aM
+
+67QSGibB9cPzyKkYGlk3RkKkLxnBwribNnqKY6RhQoCI7tKllqic3nc6MQavqulKs/132", 
+
+            "nickName":"甜甜甜", 
+
+            "sex":"2", 
+
+            "updateTime":"2019-08-12 18:15:30", 
+
+            "displayCity":"广州", 
+
+            "robotId":195, 
+
+            "groupName":"训练营跳转 1 第一期-1", 
+
+            "robotKey":"5c8f76e4291811e8afc6b5e0c180a054", 
+
+            "displayProvince":"广东", 
+
+            "createTime":"2019-01-19 18:12:23", 
+
+            "groupChatNickName":"", 
+
+            "remarkPyShort":"", 
+
+            
+            
+            "isSelf":1, 
+
+            "status":1 
+
+        }, 
+
+        { 
+
+            "remarkPyFull":"", 
+
+            "country":"CN", 
+
+            "city":"Wuhan", 
+
+            "signature":"", 
+
+            "groupId":191768, 
+
+            "groupWxid":"4538739502@chatroom", 
+
+            "fullPy":"xiaohuaer", 
+
+            "remarkName":"", 
+
+            "wxid":"wxid_1bd2znvm8fyn22", 
+
+            "groupDisplayName":"小花儿", 
+
+            "shortPy":"", 
+
+            "province":"Hubei", 
+
+            "isOwner":0, 
+
+            "displayCountry":"中国", 
+
+            "isManager":0, 
+
+            "isFriend":1, 
+
+            "id":22274, 
+
+"headHDImg":"http://wx.qlogo.cn/mmhead/ver_1/wHxia0IG2aBJGFcicvek1ibhsL9AyicRGQgtmicxuUjnw
+
+AqWbZNnKADH6KEhgkIrcAmeZibv5mPb6G8HVWhbQdvw1OaibJA0RpTguP4t5OmdsJsiaog/0", 
+
+            "aliasName":"daoxiang-1664", 
+
+            "encodeUserName":"", 
+
+            "groupShowName":"小花儿", 
+
+"headImg":"http://wx.qlogo.cn/mmhead/ver_1/wHxia0IG2aBJGFcicvek1ibhsL9AyicRGQgtmicxuUjnwAq
+
+WbZNnKADH6KEhgkIrcAmeZibv5mPb6G8HVWhbQdvw1OaibJA0RpTguP4t5OmdsJsiaog/132", 
+
+            "nickName":"小花儿", 
+
+            "sex":"2", 
+
+            "updateTime":"2019-08-12 18:15:30", 
+
+            "displayCity":"武汉", 
+
+            "robotId":195, 
+
+            "groupName":"训练营跳转 1 第一期-1", 
+
+            
+            
+            "robotKey":"5c8f76e4291811e8afc6b5e0c180a054", 
+
+            "displayProvince":"湖北", 
+
+            "createTime":"2019-01-19 18:12:23", 
+
+            "groupChatNickName":"", 
+
+            "remarkPyShort":"", 
+
+            "isSelf":0, 
+
+            "status":1 
+
+        } 
+
+    ] 
+
+} 
+
+名称 
+
+r 
+
+类型 
+
+必须  示例值 
+
+描述 
+
+String  是 
+
+d63f229d2add1fb2 
+
+robotKey 
+
+whereCount 
+
+Integer  是 
+
+2 
+
+群成员总数 
+
+groupWxid 
+
+Int 
+
+是 
+
+4426469xxx2@chatroom  群的 wxId 
+
+groupName 
+
+String  是 
+
+千聊体验-02 
+
+群名 
+
+wxid 
+
+String  是 
+
+wxid_p194mgsnxxqz22 
+
+当前群成员 wxid 
+
+isOwner 
+
+Integer  是 
+
+1 
+
+是否群主 
+
+remarkName 
+
+String  否 
+
+张三 
+
+备注名 
+
+groupShowName 
+
+String  否 
+
+张三 
+
+在群里备注的名称 
+
+groupDisplayName  String  否 
+
+张三 
+
+groupChatNickName  String  否 
+
+张三 
+
+显示名称 
+
+群内昵称 
+
+nickName 
+
+String  是 
+
+张大脸 
+
+用户昵称 
+
+ 
+aliasName 
+
+String  否 
+
+zhangdalian 
+
+用户设置的微信号 
+
+sex 
+
+String  是 
+
+0 
+
+性别：0：男，1：女 
+
+http://wx.qlogo.cn/mmhea
+
+d/ver_1/P3PhicvSHSQETjpW
+
+zeICico2pkX67NLjQzzibQMp
+
+headImg 
+
+String  否 
+
+0hyXxG7jGBJoic1ibNhiamIq
+
+头像地址 
+
+9gMmyqPia61yaEiaibIQsk5d
+
+80PcUE3oEhWIoLRYIHyjiaci
+
+aMibaHE/132 
+
+http://wx.qlogo.cn/mmhea
+
+d/ver_1/P3PhicvSHSQETjpW
+
+zeICico2pkX67NLjQzzibQMp
+
+headHDImg 
+
+String  否 
+
+0hyXxG7jGBJoic1ibNhiamIq
+
+头像大图地址 
+
+9gMmyqPia61yaEiaibIQsk5d
+
+80PcUE3oEhWIoLRYIHyjiaci
+
+aMibaHE/132 
+
+fullPy 
+
+String  否 
+
+zhangsan 
+
+昵称全拼 
+
+shortPy 
+
+String  否 
+
+zs 
+
+昵称简拼 
+
+remarkPyFull 
+
+String  否 
+
+zhangsan 
+
+备注名全拼 
+
+remarkPyShort 
+
+String  否 
+
+zs 
+
+备注名简拼 
+
+phone 
+
+String  否 
+
+18500000000 
+
+手机 
+
+name 
+
+String  否 
+
+张清 
+
+remark 
+
+String  否 
+
+真实姓名 
+
+备注说明 
+
+ 
+joinTime 
+
+String  否 
+
+2018-10-11 15:27:52 
+
+进群时间 
+
+createTime 
+
+String  是 
+
+2018-10-11 15:27:52 
+
+记录创建时间 
+
+status 
+
+Integer  是 
+
+isManager 
+
+Integer  是 
+
+1 
+
+1 
+
+websocket 接口文档 
+
+2.0.通用请求参数说明 
+
+状态，1 在群 0 离群 
+
+是否是管理员 1 是 0
+
+否 
+
+名称 
+
+类型 
+
+必须 示例值 
+
+type 
+
+string  是  chat.heart 
+
+描述 
+
+指令类型 
+
+robotKey 
+
+string  是  cfb3e2c2686d437ab1109cd63b87ea48 
+
+登录机器人唯一码 
+
+messageId 
+
+string  是  2017120811175201231 
+
+通讯消息的序列号 
+
+最长不超过 32 位 
+
+时间戳+0001 
+
+token 
+
+string  是  eaa9c935b5b27c231a8b0c323feb1361 
+
+授权 token 
+
+code 
+
+string  是  0 
+
+2.1.建立 websocket 连接 
+
+是否成功 0 成功 1 
+
+失败 其他错误码见
+
+第四分部分 
+
+测试环境: wss://test.yjiyun.com/chat?name={accessKey}&token={token} 
+
+生产环境: wss://www.yjiyun.com/chat?name={accessKey}&token={token} 
+
+accessKey 和 token 参考登录授权 
+
+注意：websocket 客户端需要具备断开重连的机制（建议 10 秒） 
+
+2.2.心跳包 
+
+心跳包（间隔 30 秒请求一次） 
+
+请求： 
+
+{ 
+
+"messageId": "2017120811175201231", 
+
+"type": "chat.heart", 
+
+"counter": 1 
+
+} 
+
+counter:从 1 开始计数 到达 MAX_VALUE 后重置为 1 
+
+响应： 
+
+{ 
+
+"messageId": "2017120811175201231", 
+
+"type": "chat.heart", 
+
+"counter": 1 
+
+} 
+
+2.3.消息订阅 
+
+websocket 建立通道后默认订阅所有类型的消息,用户可定义订阅通道的消息类
+
+型,subscribeType 为协议的 type 消息类型,默认订阅的消息列表如下 
+
+"chat.heart": 心跳消息 
+
+ 
+ 
+"robot.route.count": 用户路由消息 
+
+请求： 
+
+{ 
+
+    "subscribeType":[ 
+
+        "robot.msg.send.confirm", 
+
+        "chat.message", 
+
+        "message.image" 
+
+    ], 
+
+    "type":"robot.subscribe.type", 
+
+    "messageId":"201909201231232" 
+
+} 
+
+响应： 
+
+{ 
+
+    "subscribeType":[ 
+
+        "chat.heart", 
+
+        "robot.route.count", 
+
+        "robot.msg.send.confirm", 
+
+        "chat.message", 
+
+        "message.image" 
+
+    ], 
+
+    "code":"0", 
+
+    "messageId":"201909201231232", 
+
+    "type":"robot.subscribe.type" 
+
+} 
+
+2.4.联系人变更 
+
+当好友信息变更、新增、删除的会主动推送 
+
+响应： 
+
+ 
+ 
+{ 
+
+"displayName": "丹丹", 
+
+"Country": "CN", 
+
+"cardUrl": "", 
+
+"remarkPyFull": "", 
+
+"displayCountry": "中国", 
+
+"country": "CN", 
+
+"isBlack": 0, 
+
+"headHDImg": 
+
+"http://wx.qlogo.cn/mmhead/ver_1/Lw9Gicj2AOxwQRjOia69PFbGibHV1P9RB8LKuUX0oaDYnzPX73pa1vLBh
+
+5LWvsLIuOkl1P90Tib3dmooGhQzFjU2Irc4yEhoaLeHg39VFwMUQ0A/0", 
+
+"remarkPyShort": "", 
+
+"isTopSession": 0, 
+
+"friendScene": 17, 
+
+"wxid": "wxid_7c0o76lzcioa22", 
+
+"chatState": 0, 
+
+"type": "contact.modify", 
+
+"robotKey": "7f0af00ff6dd4350ac2b08b3ac7b80f7", 
+
+"aliasName": "lidan881028", 
+
+"sex": 2, 
+
+"isShake": 0, 
+
+"uiConType": 0, 
+
+"nickName": "丹丹", 
+
+"code": "0", 
+
+"displayProvince": "湖南", 
+
+"dispalyName": "", 
+
+"displayCity": "岳阳", 
+
+"contactType": 1, 
+
+"isLbs": 0, 
+
+"city": "Yueyang", 
+
+"province": "Hunan", 
+
+"uiType": 3, 
+
+"shortPy": "", 
+
+"showGroupChatDisplayName": 0, 
+
+"messageId": "20181115000037872913739634", 
+
+"msgNotifyStatus": 1, 
+
+"remarkName": "", 
+
+"isFriend": 1, 
+
+"friendType": "Friend", 
+
+"fullPy": "dandan", 
+
+"isSelf": 0, 
+
+"signature": "你的坚持～将会美好", 
+
+"headImg": 
+
+"http://wx.qlogo.cn/mmhead/ver_1/Lw9Gicj2AOxwQRjOia69PFbGibHV1P9RB8LKuUX0oaDYnzPX73pa1vLBh
+
+5LWvsLIuOkl1P90Tib3dmooGhQzFjU2Irc4yEhoaLeHg39VFwMUQ0A/132", 
+
+"opcode": 2 
+
+} 
+
+返回参数说明: 
+
+名称 
+
+类型 
+
+必须  示例值 
+
+type 
+
+String  是 
+
+contact.modify 
+
+描述 
+
+类型 
+
+wxid 
+
+String  是 
+
+wxid_7c0o76lzcioa22 
+
+联系人的 wxid 
+
+opcode 
+
+Integer  是 
+
+2 
+
+2:新增或修改 5:删除 
+
+dispalyName  String  是  丹丹 
+
+显示备注名 
+
+friendType  String  是 
+
+Friend 
+
+默认是 Friend 
+
+nickName 
+
+String  是  丹丹 
+
+联系人名称 
+
+aliasName 
+
+String  是 
+
+lidan881028 
+
+微信号 
+
+signature 
+
+String  是  你的坚持～将会美好 
+
+签名 
+
+headImg 
+
+String  是 
+
+http://wx.qlogo.cn/mmhead/ve
+
+r_1/Lw9Gicj2AOxwQRjOia69PFbG
+
+头像路径 
+
+ 
+ibHV1P9RB8LKuUX0oaDYnzPX73pa
+
+1vLBh5LWvsLIuOkl1P90Tib3dmoo
+
+GhQzFjU2Irc4yEhoaLeHg39VFwMU
+
+Q0A/132 
+
+2.5.文本消息推送 
+
+响应： 
+
+{ 
+
+"isChatRoomMessage": 0, 
+
+"receiverRemarkName": "", 
+
+"sender": "", 
+
+"isSightVideoMsg": 0, 
+
+"isBottleMsg": 0, 
+
+"isSendFromSelf": 0, 
+
+"chat_user": "wxid_tigac0qb7qoh21", 
+
+"senderRemarkName": "", 
+
+"isMassSendMsg": 0, 
+
+"isVoiceMsg": 0, 
+
+"type": "chat.message", 
+
+"robotKey": "066e1c567dc84d558b4368928a846cc3", 
+
+"msgSvrID": 462710866804840394, 
+
+"receiver": "小时空｜娜娜", 
+
+"senderWxid": "wxid_tigac0qb7qoh21", 
+
+"code": "0", 
+
+"isEmoticonMsg": 0, 
+
+"pushContent": "纳悦 : 喜悦", 
+
+"msgType": 1, 
+
+"isSelfInAtUserList": 0, 
+
+"receiverWxid": "wxid_9zql63pyo74b22", 
+
+"isVideoMsg": 0, 
+
+"content": "喜悦", 
+
+"msgLocalID": 2, 
+
+"isImageMessage": 0, 
+
+"msgSeq": 612283930, 
+
+"messageId": "201811150001038213", 
+
+"isAppMsg": 0, 
+
+"createTime": "2018-11-15 00:00:53", 
+
+"friendType": "Friend", 
+
+"senderHeadImg": "", 
+
+"chatUser": "wxid_tigac0qb7qoh21", 
+
+"receiveTime": "2018-11-15 00:01:03", 
+
+"receiverHeadImg": 
+
+"http://wx.qlogo.cn/mmhead/ver_1/7E64M6qtyM4HKmCIr43tH2RVNIztAXKgYsk6HZG8qj0Ww84wJKXYX6Cia
+
+IUaibicE6fFldEeMWhrr6gmcC3icSlaWKyGukJDgEwzXNbeVw5Djxw/0" 
+
+} 
+
+返回参数说明: 
+
+名称 
+
+type 
+
+类型 
+
+必须  示例值 
+
+String  是 
+
+chat.message 
+
+isChatRoomMessage 
+
+Integer  是 
+
+0 
+
+描述 
+
+类型 
+
+是否群内消息 
+
+1：群 0 好友 
+
+friendType 
+
+String  是 
+
+Friend 
+
+默认是 Friend 
+
+sender 
+
+String  是  丹丹 
+
+发送人的昵称 
+
+chatUser 
+
+String  是 
+
+wxid_tigac0qb7qoh21 
+
+会话对象 
+
+msgSvrID 
+
+Integer  是 
+
+462710866804840394 
+
+消息序号 
+
+receiver 
+
+String  是  小时空｜娜娜 
+
+接受者的昵称 
+
+senderWxid 
+
+String  是 
+
+wxid_tigac0qb7qoh21 
+
+发送者的 wxid 
+
+ 
+code 
+
+Integer  是 
+
+0 
+
+msgType 
+
+Integer  是 
+
+1 
+
+状态成功 0 失败
+
+1 
+
+消息类型：1 文
+
+本 
+
+createTime 
+
+String  是 
+
+2018-11-15 00:00:53 
+
+创建时间 
+
+接受者的头像路
+
+径 
+
+receiverHeadImg 
+
+String  是 
+
+2.6.文本消息发送 
+
+请求:支持多个联系人，响应会有多个联系人的回调, 
+
+content 为文本内容 
+
+当发送对象是群的时候 atUserList 为群内对象成员的 wxid,多个 wxid 用英文逗号分隔 
+
+并且相应的文字前面需要拼接群成员昵称 示例: "@小黑 "+content(注意有空格) 
+
+{ 
+
+"robotKey": "066e1c567dc84d558b4368928a846cc3", 
+
+"messageId": "2018111500010900000803", 
+
+"type": "robot.text.send", 
+
+  "token":"eaa9c935b5b27c231a8b0c323feb1361", 
+
+"friends": ["wxid_tigac0qb7qoh21"], 
+
+  "atUserList":"wxid1,wxid2,wxid3", 
+
+"content": "您好，本次课程在群内开展，正在邀请您入群中" 
+
+} 
+
+响应： 
+
+{ 
+
+"type": "robot.text.send", 
+
+ 
+ 
+"messageId": "2018111500010900000803", 
+
+"robotKey": "066e1c567dc84d558b4368928a846cc3", 
+
+"friends": ["wxid_tigac0qb7qoh21"], 
+
+"isOver": "1", 
+
+  "atUserList":"wxid1,wxid2,wxid3", 
+
+"msgSvrID": 2173075061335378240, 
+
+"code": "0", 
+
+"msgType": 1, 
+
+"msgSeq": 612283935, 
+
+"msgLocalID": 4 
+
+} 
+
+isOver:1 已结束 0 未完成 
+
+2.7.图片消息发送 
+
+请求:支持多个联系人，响应会有多个联系人的回调, 
+
+pic 为发送图片外链路径 
+
+{ 
+
+"robotKey": "066e1c567dc84d558b4368928a846cc3", 
+
+"delay": 0, 
+
+"messageId": "2018111500010900000803", 
+
+"pic": "http://xxxxxx/xx.png", 
+
+"type": "robot.image.send", 
+
+  "token":"eaa9c935b5b27c231a8b0c323feb1361", 
+
+"friends": ["wxid_tigac0qb7qoh21"] 
+
+} 
+
+响应： 
+
+{ 
+
+"type": "robot.image.send", 
+
+ 
+ 
+"messageId": "2018111500010900000803", 
+
+"robotKey": "066e1c567dc84d558b4368928a846cc3", 
+
+"friends": ["wxid_tigac0qb7qoh21"], 
+
+"isOver": "1", 
+
+"msgSvrID": 2173075061335378240, 
+
+"code": "0", 
+
+"msgType": 3, 
+
+"msgSeq": 612283935, 
+
+"msgLocalID": 4 
+
+} 
+
+isOver:1 已结束 0 未完成 
+
+2.8. App 消息发送（链接） 
+
+{ 
+
+  "type": "robot.appmsg.send", 
+
+  "token":"81d35c506aca41338c13ba097fc2af23", 
+
+  "robotKey": "03f16c3b9b6a46108c38b9f2aa49b27b", 
+
+  "friends": [ 
+
+    "wxid_werewr" 
+
+  ], 
+
+  "coverImgFile": "http://media.yjiyun.com/pingan/order-
+
+image/5145783b11d94ba883960028986d8cc6.jpg", 
+
+  "appType": 2, 
+
+  "link": "http://music.163.com/outchain/player?type=2&id=524152457&auto=1&height=66", 
+
+  "title": "绒花--电影《芳华》片尾曲", 
+
+  "description": "世上有朵美丽的花\n 那是青春吐芳华\n 铮铮硬骨绽花开\n 绒花 绒花\n 啊~啦~\n
+
+一路芬芳满山崖\n 世上有朵英雄的花\n\n 那是青春放光\n 花载亲人上高山\n 顶天立地迎彩霞\n 啊~啊
+
+~\n 绒花 绒花\n 啦~啦~\n 一路芬芳满山崖......" 
+
+} 
+
+ 
+  
+ 
+appType: 1 link 2 music 
+
+2.9.发送视频 
+
+{ 
+
+"robotKey": "1123232434343", 
+
+"messageId": "201700099983738", 
+
+"type": "robot.video.send", 
+
+"friends": ["wxid_e2gek1221", "7024856908@chatroom", "5813345784@chatroom", 
+
+"5431525800@chatroom", "wxid_xzgp22"], 
+
+"videoFile": "http://media.yjiyun.com/5145783b11d94ba88396002898.mp4" 
+
+} 
+
+2.10. 发送文件 
+
+{ 
+
+  "messageId": "20171226165723210067673250706", 
+
+  "type": "robot.file.delivery", 
+
+  "friends": [ 
+
+    "wxid_e2gesadf1" 
+
+  ], 
+
+  "fileName": "http://dynamic-image.yesky.com/740x-
+
+/uploadImages/2018/015/29/594S83WR47VN.jpg", 
+
+  "robotKey": "03f16c3b9b6a46108c38b9f2aa49b27b", 
+
+  "token":"81d35c506aca41338c13ba097fc2af23" 
+
+} 
+
+2.11.群成员变更 
+
+{ 
+
+"messageId": "20180524235139572835685867", 
+
+"robotKey": "03f16c3b9b6a46108c38b9f2aa49b27b", 
+
+ 
+ 
+"syncType": 1, 
+
+"chatroom": "11657985418@chatroom", 
+
+"code": "0", 
+
+"newMembers": [{ 
+
+"userName": "wxid_dcvs1s2xl3gj22", 
+
+"nickName": "漫天飞舞" 
+
+}], 
+
+"groupNickName": "临时组合", 
+
+"quitedMembers": ["wxid_j22", "wxid_dcvs12"], 
+
+"type": "robot.group.members.changed" 
+
+} 
+
+2.12.微信被动退出 
+
+{ 
+
+"messageId": "3432432432058435", 
+
+"code": "0", 
+
+"type": "robot.kickout", 
+
+"reason": "请重新登录", 
+
+"errorDesc": "操作频繁请重新登录", 
+
+"robotKey": "04a8208147cf47a98cf58eacb2be51cb" 
+
+} 
+
+2.13.登录消息推送 
+
+{ 
+
+  "type": "robot.login", 
+
+  "messageId": "20180112160243566136", 
+
+  "scanSecret": "201712081117520002", 
+
+  "robotKey": "03f16c3b9b6a46108c38b9f2aa49b27b", 
+
+  "code": 0, 
+
+  "headImg": "http://wx.qlogo.cn/mmhead/ver_1/WicsdxplwjmuleC3Qm3rWNX0BVatbNw/132", 
+
+  "qrCode": "", 
+
+ 
+ 
+  "nickName": "昵称 111", 
+
+  "aliasName": "wx1412732", 
+
+  "wxId": "wxid_0efdfd12", 
+
+  "wxid": "wxid_0efdfd12" 
+
+} 
+
+备注：wxId 只是为了兼容旧协议，以后会去掉 
+
+ 
+

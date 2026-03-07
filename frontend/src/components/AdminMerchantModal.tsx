@@ -22,7 +22,7 @@ export default function AdminMerchantModal({ open, merchant, onClose, onSuccess 
                 form.setFieldsValue(merchant);
             } else {
                 form.resetFields();
-                form.setFieldsValue({ total_quota: 1000, is_active: true });
+                form.setFieldsValue({ is_active: true });
             }
         }
     }, [open, merchant, form]);
@@ -68,12 +68,11 @@ export default function AdminMerchantModal({ open, merchant, onClose, onSuccess 
                 <Form.Item name="gm_group_id" label="观麦 Group ID (Partner ID)">
                     <Input placeholder="SSO 关联键，可选" />
                 </Form.Item>
-                <Form.Item
-                    name="total_quota"
-                    label="总额度 (AI 订单条目)"
-                    rules={[{ required: true, message: '请输入总额度' }]}
-                >
-                    <InputNumber min={0} style={{ width: '100%' }} />
+                <Form.Item name="gm_appid" label="观麦 OpenAPI AppID">
+                    <Input placeholder="商户的 AppID" />
+                </Form.Item>
+                <Form.Item name="gm_secret" label="观麦 OpenAPI Secret">
+                    <Input.Password placeholder="商户的 Secret" />
                 </Form.Item>
                 {isEdit && (
                     <Form.Item name="is_active" label="账号状态" valuePropName="checked">
