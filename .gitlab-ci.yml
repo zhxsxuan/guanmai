@@ -13,8 +13,7 @@ variables:
   FRONTEND_PROJECT_NAME: order-chatbot-frontend
 
 include:
-  - local: deploy/kubernetes
-    file: build_docker_image_template.yaml
+  - local: deploy/kubernetes/build_docker_image_template.yaml
 
 
 build-backend:
