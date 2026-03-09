@@ -8,6 +8,7 @@ Based on official sample code. Endpoints use:
 
 import logging
 import time
+import uuid
 from typing import Any
 
 import httpx
@@ -107,12 +108,18 @@ class GuanmaiClient:
 
         max_retries = 3
         for attempt in range(max_retries):
+            req_id = uuid.uuid4().hex  # random UUID without dashes
             try:
                 client = self._get_http()
                 resp = await client.post(
                     f"{self.BASE_URL}{path}",
                     params={"access_token": token},
                     json=data or {},
+                    headers={"x-guanmai-request-id": req_id},
+                )
+                logger.info(
+                    "Guanmai API POST: path=%s, req_id=%s, status_code=%d",
+                    path, req_id, resp.status_code
                 )
                 resp.raise_for_status()
                 return resp.json()
