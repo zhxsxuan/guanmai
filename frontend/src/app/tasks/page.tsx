@@ -9,8 +9,8 @@ import dayjs from 'dayjs';
 
 import type { OrderTask, TaskListResponse } from '@/types';
 import { TaskStatus } from '@/types';
-import { fetchQuota, fetchTasks, fetchGroupBindings } from '@/services/api';
-import type { GroupBindingInfo } from '@/types/auth';
+import { fetchQuota, fetchTasks, fetchGroupBindings, fetchAuditors, updateTask } from '@/services/api';
+import type { GroupBindingInfo, OperatorInfo } from '@/types/auth';
 
 const { Title } = Typography;
 const { RangePicker } = DatePicker;
@@ -43,9 +43,11 @@ export default function TaskListPage() {
     const [dateRange, setDateRange] = useState<[dayjs.Dayjs, dayjs.Dayjs] | null>(null);
     const [receiveDate, setReceiveDate] = useState<dayjs.Dayjs | null>(null);
     const [groupFilter, setGroupFilter] = useState<string | undefined>();
+    const [auditorFilter, setAuditorFilter] = useState<string | undefined>();
 
-    // Group binding options for the group filter dropdown
+    // Options for dropdowns
     const [groupOptions, setGroupOptions] = useState<{ label: string; value: string }[]>([]);
+    const [auditorOptions, setAuditorOptions] = useState<{ label: string; value: string }[]>([]);
 
     const loadTasks = useCallback(async () => {
         setLoading(true);
@@ -56,6 +58,7 @@ export default function TaskListPage() {
                 created_before: dateRange?.[1]?.endOf('day').toISOString(),
                 receive_date: receiveDate?.format('YYYY-MM-DD'),
                 group_id: groupFilter,
+                assignee_id: auditorFilter,
                 page,
                 page_size: pageSize,
             });
@@ -65,7 +68,7 @@ export default function TaskListPage() {
         } finally {
             setLoading(false);
         }
-    }, [message, page, statusFilter, dateRange, receiveDate, groupFilter]);
+    }, [message, page, statusFilter, dateRange, receiveDate, groupFilter, auditorFilter]);
 
     useEffect(() => {
         void loadTasks();
@@ -89,11 +92,26 @@ export default function TaskListPage() {
             .catch(() => { });
     }, []);
 
+    // Load auditors for the assignee filter
+    useEffect(() => {
+        fetchAuditors()
+            .then((auditors: OperatorInfo[]) => {
+                setAuditorOptions(
+                    auditors.map(a => ({
+                        label: a.display_name || a.username,
+                        value: a.id,
+                    }))
+                );
+            })
+            .catch(() => { });
+    }, []);
+
     const handleResetFilters = () => {
         setStatusFilter(undefined);
         setDateRange(null);
         setReceiveDate(null);
         setGroupFilter(undefined);
+        setAuditorFilter(undefined);
         setPage(1);
     };
 
@@ -146,6 +164,38 @@ export default function TaskListPage() {
             key: 'created_at',
             width: 180,
             render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm:ss'),
+        },
+        {
+            title: '审核员',
+            dataIndex: 'assignee_id',
+            key: 'assignee_id',
+            width: 140,
+            render: (assignee_id: string, record: OrderTask) => {
+                const match = auditorOptions.find(a => a.value === assignee_id);
+                const displayName = match ? match.label : (assignee_id ? '未知' : '未分配');
+                return (
+                    <Select
+                        size="small"
+                        bordered={false}
+                        value={assignee_id}
+                        placeholder="未分配"
+                        allowClear
+                        options={auditorOptions}
+                        onChange={async (newId) => {
+                            try {
+                                setLoading(true);
+                                await updateTask(record.id, { assignee_id: newId || null });
+                                message.success('修改审核员成功');
+                                void loadTasks();
+                            } catch (e) {
+                                message.error('修改审核员失败');
+                                setLoading(false);
+                            }
+                        }}
+                        style={{ width: '100%' }}
+                    />
+                );
+            },
         },
         {
             title: '操作',
@@ -241,6 +291,23 @@ export default function TaskListPage() {
                                 setPage(1);
                             }}
                             options={groupOptions}
+                        />
+                    </Space>
+
+                    <Space size={4}>
+                        <span style={{ fontSize: 13, color: '#666' }}>审核员:</span>
+                        <Select
+                            placeholder='全部操作员'
+                            allowClear
+                            showSearch
+                            optionFilterProp="label"
+                            style={{ width: 140 }}
+                            value={auditorFilter}
+                            onChange={(v: string | undefined) => {
+                                setAuditorFilter(v);
+                                setPage(1);
+                            }}
+                            options={auditorOptions}
                         />
                     </Space>
 

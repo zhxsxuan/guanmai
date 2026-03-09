@@ -91,6 +91,7 @@ async def notify_wechat_group(
     session: str,
     content: str,
     at: list[str] | None = None,
+    merchant_id: str | None = None,
 ) -> bool:
     """Send a message to a WeChat group via Youjiyun WebSocket.
 
@@ -98,20 +99,40 @@ async def notify_wechat_group(
         session: Group wxid (e.g. 123456@chatroom) or Friend wxid
         content: Message text to send
         at: Optional list of user wxids to @
+        merchant_id: Merchant UUID string to find the correct YJY client
 
     Returns:
         True if message was sent successfully via WebSocket.
     """
-    from app.services.yjy_client import yjy_client
-    
-    if not yjy_client.is_configured:
-        logger.warning("Youjiyun API not configured, cannot send reply to %s", session)
+    from app.services.yjy_client import yjy_manager
+
+    client = None
+    if merchant_id:
+        client = yjy_manager.get_client_for_merchant(merchant_id)
+    if not client:
+        # Try to find merchant via group binding
+        try:
+            from app.database import async_session_factory
+            from sqlalchemy import select
+            from app.models.merchant import GroupBinding
+            async with async_session_factory() as db:
+                result = await db.execute(
+                    select(GroupBinding.merchant_id).where(GroupBinding.wx_group_id == session)
+                )
+                row = result.scalar_one_or_none()
+                if row:
+                    client = yjy_manager.get_client_for_merchant(str(row))
+        except Exception:
+            pass
+
+    if not client:
+        logger.warning("No YJY client found for session=%s merchant=%s", session, merchant_id)
         return False
 
-    return await yjy_client.send_text(
+    return await client.send_text(
         friends=[session],
         content=content,
-        at_user_list=at
+        at_user_list=at,
     )
 
 # ── 1. Original direct webhook ────────────────────────────────────────

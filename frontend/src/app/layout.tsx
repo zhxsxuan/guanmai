@@ -43,11 +43,15 @@ function AppShell({ children }: { children: React.ReactNode }) {
       icon: <FileSearchOutlined />,
       label: '审核任务',
     },
-    {
-      key: '/test-agent',
-      icon: <MessageOutlined />,
-      label: '手动录单',
-    },
+    ...(user.role !== 'super_admin'
+      ? [
+        {
+          key: '/test-agent',
+          icon: <MessageOutlined />,
+          label: '手动录单',
+        },
+      ]
+      : []),
     {
       key: '/customers',
       icon: <TeamOutlined />,

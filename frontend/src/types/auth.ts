@@ -3,6 +3,7 @@
  */
 
 export interface LoginRequest {
+    merchant_name: string;
     username: string;
     password: string;
 }
@@ -50,6 +51,7 @@ export interface GroupBindingCreateRequest {
     gm_customer_name?: string;
     salemenu_ids?: string[];
     store_mappings?: Record<string, string>;
+    reviewer_user_ids?: string[];
 }
 
 export interface GroupBindingInfo {
@@ -60,6 +62,7 @@ export interface GroupBindingInfo {
     gm_customer_name?: string;
     salemenu_ids?: string[];
     store_mappings?: Record<string, string>;
+    reviewer_user_ids?: string[];
     created_at: string;
 }
 
@@ -69,6 +72,7 @@ export interface GroupBindingUpdateRequest {
     gm_customer_name?: string | null;
     salemenu_ids?: string[];
     store_mappings?: Record<string, string>;
+    reviewer_user_ids?: string[];
 }
 
 // ── SSO types ────────────────────────────────────────────────────────
@@ -85,8 +89,12 @@ export interface AdminMerchantInfo {
     name: string;
     gm_station_id?: string;
     gm_group_id?: string;
+    yjy_access_key?: string;
+    yjy_robot_key?: string;
     quota_used: number;
     total_quota: number;
+    upstream_quota?: number | null;
+    upstream_quota_error?: string | null;
     is_active: boolean;
     created_at: string;
 }
@@ -96,6 +104,11 @@ export interface AdminMerchantCreate {
     name: string;
     gm_station_id?: string;
     gm_group_id?: string;
+    gm_appid?: string;
+    gm_secret?: string;
+    yjy_access_key?: string;
+    yjy_access_secret?: string;
+    yjy_robot_key?: string;
     total_quota: number;
 }
 
@@ -103,6 +116,11 @@ export interface AdminMerchantCreate {
 export interface AdminMerchantUpdate {
     name?: string;
     gm_station_id?: string;
+    gm_appid?: string;
+    gm_secret?: string;
+    yjy_access_key?: string;
+    yjy_access_secret?: string;
+    yjy_robot_key?: string;
     total_quota?: number;
     is_active?: boolean;
 }

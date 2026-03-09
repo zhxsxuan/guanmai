@@ -17,7 +17,7 @@ import {
     Typography,
     Select,
 } from 'antd';
-import { DeleteOutlined, EditOutlined, LinkOutlined, MinusCircleOutlined, PlusOutlined, TeamOutlined } from '@ant-design/icons';
+import { DeleteOutlined, EditOutlined, LinkOutlined, MinusCircleOutlined, PlusOutlined, TeamOutlined, RobotOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 
 import type { GroupBindingInfo, OperatorInfo } from '@/types/auth';
@@ -43,10 +43,12 @@ type GroupForm = {
     gm_customer_name?: string;
     salemenu_ids?: string[];
     store_rows?: { alias: string; customer_id: string }[];
+    reviewer_user_ids?: string[];
 };
 
 type SalemenuOption = { id: string; name: string };
 type GMCustomer = { customer_id: string; customer_name: string };
+type WxGroupOption = { wxid: string; nickname: string; member_count: number };
 
 /* ────────────── Component ────────────── */
 
@@ -70,6 +72,15 @@ export default function SettingsPage() {
     const [salemenus, setSalemenus] = useState<SalemenuOption[]>([]);
     const [gmCustomers, setGmCustomers] = useState<GMCustomer[]>([]);
     const [optionsLoading, setOptionsLoading] = useState(false);
+
+    /* -- WeChat group options from Youjiyun -- */
+    const [wxGroups, setWxGroups] = useState<WxGroupOption[]>([]);
+    const [wxGroupsLoading, setWxGroupsLoading] = useState(false);
+
+    /* -- YJY config -- */
+    const [yjyForm] = Form.useForm<{ yjy_access_key: string; yjy_access_secret: string; yjy_robot_key: string }>();
+    const [yjySaving, setYjySaving] = useState(false);
+    const [yjySecretSet, setYjySecretSet] = useState(false);
 
     /* ────────────── Data loading ────────────── */
 
@@ -104,7 +115,24 @@ export default function SettingsPage() {
         void loadOperators();
         void loadGroups();
         void loadOptions();
-    }, [loadOperators, loadGroups, loadOptions]);
+        // Load WeChat groups from Youjiyun
+        (async () => {
+            setWxGroupsLoading(true);
+            try {
+                const data = await apiFetch<WxGroupOption[]>('/merchant/wx-groups');
+                setWxGroups(Array.isArray(data) ? data : []);
+            } catch { setWxGroups([]); }
+            finally { setWxGroupsLoading(false); }
+        })();
+        // Load YJY config
+        (async () => {
+            try {
+                const cfg = await apiFetch<{ yjy_access_key: string; yjy_access_secret_set: boolean; yjy_robot_key: string }>('/merchant/yjy-config');
+                yjyForm.setFieldsValue({ yjy_access_key: cfg.yjy_access_key, yjy_robot_key: cfg.yjy_robot_key, yjy_access_secret: '' });
+                setYjySecretSet(cfg.yjy_access_secret_set);
+            } catch { /* not configured yet */ }
+        })();
+    }, [loadOperators, loadGroups, loadOptions, yjyForm]);
 
     /* ────────────── Handlers ────────────── */
 
@@ -118,6 +146,25 @@ export default function SettingsPage() {
             void loadOperators();
         } catch (err) {
             if (err instanceof Error) void message.error(err.message);
+        }
+    };
+
+    const handleSaveYjy = async () => {
+        try {
+            const values = await yjyForm.validateFields();
+            const payload: Record<string, string> = {};
+            if (values.yjy_access_key) payload.yjy_access_key = values.yjy_access_key;
+            if (values.yjy_access_secret) payload.yjy_access_secret = values.yjy_access_secret;
+            if (values.yjy_robot_key) payload.yjy_robot_key = values.yjy_robot_key;
+            setYjySaving(true);
+            await apiFetch('/merchant/yjy-config', { method: 'PATCH', body: JSON.stringify(payload), headers: { 'Content-Type': 'application/json' } });
+            void message.success('有机云配置已保存，重启后生效');
+            yjyForm.setFieldValue('yjy_access_secret', '');
+            setYjySecretSet(true);
+        } catch (err) {
+            if (err instanceof Error) void message.error(err.message);
+        } finally {
+            setYjySaving(false);
         }
     };
 
@@ -139,6 +186,7 @@ export default function SettingsPage() {
             gm_customer_name: record.gm_customer_name || undefined,
             salemenu_ids: record.salemenu_ids || [],
             store_rows: storeRows.length > 0 ? storeRows : undefined,
+            reviewer_user_ids: record.reviewer_user_ids || [],
         });
         setGrpModalOpen(true);
     };
@@ -167,6 +215,7 @@ export default function SettingsPage() {
                     gm_customer_name: values.gm_customer_name || null,
                     salemenu_ids: values.salemenu_ids || [],
                     store_mappings: store_mappings || {},
+                    reviewer_user_ids: values.reviewer_user_ids || [],
                 });
                 void message.success('群绑定更新成功');
             } else {
@@ -178,6 +227,7 @@ export default function SettingsPage() {
                     gm_customer_name: values.gm_customer_name,
                     salemenu_ids: values.salemenu_ids,
                     store_mappings,
+                    reviewer_user_ids: values.reviewer_user_ids,
                 });
                 void message.success('群绑定创建成功');
             }
@@ -299,6 +349,29 @@ export default function SettingsPage() {
 
             <Divider />
 
+            <Card title={<Space><RobotOutlined /><span>微信机器人配置（有机云）</span></Space>}>
+                <Form form={yjyForm} layout="vertical" style={{ maxWidth: 500 }}>
+                    <Form.Item name="yjy_access_key" label="有机云账号 (accessKey)">
+                        <Input placeholder="有机云后台的登录账号" />
+                    </Form.Item>
+                    <Form.Item
+                        name="yjy_access_secret"
+                        label="有机云密码 (accessSecret)"
+                        extra={yjySecretSet ? <Text type="success">已设置，留空则不修改</Text> : undefined}
+                    >
+                        <Input.Password placeholder={yjySecretSet ? '已设置，留空不修改' : '有机云后台的登录密码'} />
+                    </Form.Item>
+                    <Form.Item name="yjy_robot_key" label="机器人 Key (robotKey)">
+                        <Input placeholder="要使用的机器人的 robotKey" />
+                    </Form.Item>
+                    <Form.Item>
+                        <Button type="primary" loading={yjySaving} onClick={() => void handleSaveYjy()}>保存配置</Button>
+                    </Form.Item>
+                </Form>
+            </Card>
+
+            <Divider />
+
             <Card
                 title={<Space><LinkOutlined /><span>微信群绑定</span></Space>}
                 extra={<Button icon={<PlusOutlined />} type="primary" onClick={openCreateGroup}>新增群绑定</Button>}
@@ -340,11 +413,31 @@ export default function SettingsPage() {
                 destroyOnClose
             >
                 <Form form={grpForm} layout="vertical">
-                    <Form.Item name="wx_group_id" label="微信群ID" rules={[{ required: true }]}>
-                        <Input placeholder="来自 webhook 的 session/group_id" disabled={!!editingBinding} />
+                    <Form.Item name="wx_group_id" label="微信群" rules={[{ required: true, message: '请选择微信群' }]}>
+                        {wxGroups.length > 0 ? (
+                            <Select
+                                showSearch
+                                placeholder="选择微信群"
+                                loading={wxGroupsLoading}
+                                disabled={!!editingBinding}
+                                options={wxGroups.map((g) => ({
+                                    label: `${g.nickname} (${g.member_count}人)`,
+                                    value: g.wxid,
+                                }))}
+                                filterOption={(input, option) =>
+                                    (option?.label ?? '').toLowerCase().includes(input.toLowerCase())
+                                }
+                                onChange={(wxid: string) => {
+                                    const found = wxGroups.find((g) => g.wxid === wxid);
+                                    if (found) grpForm.setFieldValue('wx_group_name', found.nickname);
+                                }}
+                            />
+                        ) : (
+                            <Input placeholder="微信群 wxid（如 123456@chatroom）" disabled={!!editingBinding} />
+                        )}
                     </Form.Item>
-                    <Form.Item name="wx_group_name" label="群名称">
-                        <Input />
+                    <Form.Item name="wx_group_name" label="群名称（展示用）">
+                        <Input placeholder="选择群后自动填入" />
                     </Form.Item>
 
                     <Divider plain>默认客户（单门店场景）</Divider>
@@ -375,6 +468,26 @@ export default function SettingsPage() {
                             placeholder="选择报价单（可多选）"
                             loading={optionsLoading}
                             options={salemenuOptions}
+                            filterOption={(input, option) =>
+                                (option?.label ?? '').toLowerCase().includes(input.toLowerCase())
+                            }
+                        />
+                    </Form.Item>
+
+                    <Divider plain>审核员分配</Divider>
+
+                    <Form.Item name="reviewer_user_ids" label="指定审核员"
+                        extra="留空则所有操作员均可看到该群的订单"
+                    >
+                        <Select
+                            mode="multiple"
+                            showSearch
+                            allowClear
+                            placeholder="选择审核员（可多选，留空=所有人可见）"
+                            options={operators.filter(o => o.role !== 'admin').map(o => ({
+                                label: `${o.display_name} (${o.username})`,
+                                value: o.id,
+                            }))}
                             filterOption={(input, option) =>
                                 (option?.label ?? '').toLowerCase().includes(input.toLowerCase())
                             }

@@ -12,8 +12,13 @@ from app.api.webhook import notify_wechat_group
 
 logger = logging.getLogger(__name__)
 
-async def handle_yjy_message(msg: dict) -> None:
-    """Handle incoming message from Youjiyun WebSocket."""
+async def handle_yjy_message(msg: dict, robot_key: str = "") -> None:
+    """Handle incoming message from Youjiyun WebSocket.
+    
+    Args:
+        msg: The raw JSON message dict from WebSocket.
+        robot_key: The robot's key (used to identify which merchant this belongs to).
+    """
     msg_type = msg.get("type")
     
     # We only care about chat.message or message.image (if they use that)
@@ -72,6 +77,7 @@ async def handle_yjy_message(msg: dict) -> None:
                         session=group_id,
                         content=reply,
                         at=[user_id] if user_id else None,
+                        merchant_id=str(merchant_id),
                     )
                 )
 
@@ -97,14 +103,14 @@ async def handle_yjy_message(msg: dict) -> None:
 
             # Fire off background task to download and parse image
             asyncio.create_task(
-                _process_yjy_image_order(group_id, user_id, img_url)
+                _process_yjy_image_order(group_id, user_id, img_url, str(merchant_id))
             )
 
         else:
             logger.debug("Unsupported YJY msgType: %s", content_type)
 
 
-async def _process_yjy_image_order(group_id: str, user_id: str, img_url: str) -> None:
+async def _process_yjy_image_order(group_id: str, user_id: str, img_url: str, merchant_id: str = "") -> None:
     """Download the image URL from Youjiyun and run it through the AI pipeline."""
     try:
         # 1. Download image
@@ -177,6 +183,7 @@ async def _process_yjy_image_order(group_id: str, user_id: str, img_url: str) ->
                 session=group_id,
                 content=reply,
                 at=[user_id] if user_id else None,
+                merchant_id=merchant_id,
             )
 
     except Exception as e:

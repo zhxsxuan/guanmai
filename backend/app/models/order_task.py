@@ -44,6 +44,12 @@ class OrderTask(Base):
         nullable=False,
         comment="所属商户",
     )
+    assignee_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        comment="负责审核的操作员",
+    )
     group_id: Mapped[str] = mapped_column(String(255), nullable=False, comment="群组ID")
     user_id: Mapped[str] = mapped_column(String(255), nullable=False, comment="用户ID")
     message_type: Mapped[str] = mapped_column(

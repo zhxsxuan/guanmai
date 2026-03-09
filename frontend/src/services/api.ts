@@ -199,6 +199,7 @@ export async function fetchTasks(params?: {
     created_before?: string;
     receive_date?: string;
     group_id?: string;
+    assignee_id?: string;
     page?: number;
     page_size?: number;
 }): Promise<TaskListResponse> {
@@ -208,6 +209,7 @@ export async function fetchTasks(params?: {
     if (params?.created_before) searchParams.set('created_before', params.created_before);
     if (params?.receive_date) searchParams.set('receive_date', params.receive_date);
     if (params?.group_id) searchParams.set('group_id', params.group_id);
+    if (params?.assignee_id) searchParams.set('assignee_id', params.assignee_id);
     if (params?.page) searchParams.set('page', String(params.page));
     if (params?.page_size) searchParams.set('page_size', String(params.page_size));
 
@@ -287,6 +289,10 @@ export async function createSku(data: SkuCreateRequest): Promise<{ sku_id: strin
 
 export async function fetchOperators(): Promise<OperatorInfo[]> {
     return apiFetch<OperatorInfo[]>('/merchant/operators');
+}
+
+export async function fetchAuditors(): Promise<OperatorInfo[]> {
+    return apiFetch<OperatorInfo[]>('/merchant/auditors');
 }
 
 export async function createOperator(data: OperatorCreateRequest): Promise<OperatorInfo> {
@@ -483,6 +489,10 @@ export async function testPrompt(data: {
 
 export async function fetchAdminMerchants(): Promise<import('@/types/auth').AdminMerchantInfo[]> {
     return apiFetch<import('@/types/auth').AdminMerchantInfo[]>('/admin/merchants');
+}
+
+export async function fetchAdminMerchantQuota(merchantId: string): Promise<{ upstream_quota?: number; upstream_quota_error?: string }> {
+    return apiFetch<{ upstream_quota?: number; upstream_quota_error?: string }>(`/admin/merchants/${merchantId}/quota`);
 }
 
 export async function createAdminMerchant(

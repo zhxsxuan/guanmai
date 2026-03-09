@@ -85,6 +85,7 @@ export interface OrderTask {
     status: TaskStatus;
     openapi_order_id: string | Record<string, string> | string[] | null;
     error_message: string | null;
+    assignee_id?: string | null;
     created_at: string;
     updated_at: string;
 }
@@ -99,6 +100,7 @@ export interface TaskListResponse {
 export interface TaskUpdateRequest {
     human_result?: HumanEditResult;
     status?: TaskStatus;
+    assignee_id?: string | null;
 }
 
 export interface TaskConfirmRequest {

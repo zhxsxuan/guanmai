@@ -48,7 +48,7 @@ async def login(
 ) -> TokenResponse:
     """Login with username and password, receive JWT token."""
     service = AuthService(db)
-    user = await service.authenticate(data.username, data.password)
+    user = await service.authenticate(data.merchant_name, data.username, data.password)
     if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

@@ -21,6 +21,9 @@ CREATE TABLE merchants (
     gm_appid        VARCHAR(200),                              -- 观麦 OpenAPI AppID
     gm_secret       VARCHAR(200),                              -- 观麦 OpenAPI Secret
     gm_api_token    VARCHAR(500),                              -- 观麦 API Token
+    yjy_access_key  VARCHAR(200),                              -- 有机云账号 (accessKey)
+    yjy_access_secret VARCHAR(200),                            -- 有机云密码 (accessSecret)
+    yjy_robot_key   VARCHAR(200),                              -- 有机云机器人 robotKey
     quota_used      INTEGER       NOT NULL DEFAULT 0,          -- AI 订单已使用条目数
     total_quota     INTEGER       NOT NULL DEFAULT 1000,       -- AI 订单总额度
     is_active       BOOLEAN       NOT NULL DEFAULT TRUE,       -- 是否启用

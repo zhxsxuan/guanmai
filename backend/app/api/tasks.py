@@ -46,6 +46,7 @@ async def list_tasks(
     created_before: datetime | None = Query(None, description="下单日期结束"),
     receive_date: str | None = Query(None, description="配送日期 (YYYY-MM-DD)"),
     group_id: str | None = Query(None, description="按群组/接单员筛选"),
+    assignee_id: UUID | None = Query(None, description="按审核操作员筛选"),
     page: int = Query(1, ge=1, description="页码"),
     page_size: int = Query(20, ge=1, le=100, description="每页数量"),
     service: TaskService = Depends(_get_service),
@@ -65,7 +66,8 @@ async def list_tasks(
         created_before=created_before,
         receive_date=receive_date,
         group_id=group_id,
-        reviewer_user_id=reviewer_uid,
+        assignee_id=assignee_id,
+        reviewer_uid=reviewer_uid,
         page=page,
         page_size=page_size,
     )

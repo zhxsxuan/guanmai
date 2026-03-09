@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { Button, Card, Form, Input, Typography, App } from 'antd';
-import { UserOutlined, LockOutlined } from '@ant-design/icons';
+import { UserOutlined, LockOutlined, ShopOutlined } from '@ant-design/icons';
 
 
 import { login, setToken } from '@/services/api';
@@ -15,7 +15,7 @@ export default function LoginPage() {
     const { message } = App.useApp();
     const [loading, setLoading] = useState(false);
 
-    const onFinish = async (values: { username: string; password: string }) => {
+    const onFinish = async (values: { merchant_name: string; username: string; password: string }) => {
         setLoading(true);
         try {
             const res = await login(values);
@@ -48,6 +48,17 @@ export default function LoginPage() {
                 </div>
 
                 <Form layout="vertical" onFinish={(values) => void onFinish(values)} autoComplete="off">
+                    <Form.Item
+                        name="merchant_name"
+                        rules={[{ required: true, message: '请输入商户名/代号' }]}
+                    >
+                        <Input
+                            prefix={<ShopOutlined />}
+                            placeholder="商户名/代号"
+                            size="large"
+                        />
+                    </Form.Item>
+
                     <Form.Item
                         name="username"
                         rules={[{ required: true, message: '请输入用户名' }]}

@@ -46,6 +46,15 @@ class Merchant(Base):
     gm_api_token: Mapped[str | None] = mapped_column(
         String(500), nullable=True, comment="观麦 API Token"
     )
+    yjy_access_key: Mapped[str | None] = mapped_column(
+        String(200), nullable=True, comment="有机云账号 (accessKey)"
+    )
+    yjy_access_secret: Mapped[str | None] = mapped_column(
+        String(200), nullable=True, comment="有机云密码 (accessSecret)"
+    )
+    yjy_robot_key: Mapped[str | None] = mapped_column(
+        String(200), nullable=True, comment="有机云机器人 robotKey"
+    )
     quota_used: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0"),
         comment="AI 订单已使用条目数",

@@ -4,7 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { Table, Button, Space, Card, Statistic, Row, Col, Typography, Tag, Modal, message, Progress } from 'antd';
 import { PlusOutlined, EditOutlined, DeleteOutlined, ShopOutlined, HistoryOutlined } from '@ant-design/icons';
 import type { AdminMerchantInfo } from '@/types/auth';
-import { fetchAdminMerchants, deleteAdminMerchant } from '@/services/api';
+import { fetchAdminMerchants, fetchAdminMerchantQuota, deleteAdminMerchant } from '@/services/api';
 import AdminMerchantModal from '@/components/AdminMerchantModal';
 
 const { Title, Text } = Typography;
@@ -15,11 +15,42 @@ export default function AdminPage() {
     const [modalOpen, setModalOpen] = useState(false);
     const [selectedMerchant, setSelectedMerchant] = useState<AdminMerchantInfo | null>(null);
 
+    const [quotas, setQuotas] = useState<Record<string, { upstream_quota?: number | null, upstream_quota_error?: string | null, loading: boolean }>>({});
+
     const loadData = async () => {
         setLoading(true);
         try {
             const data = await fetchAdminMerchants();
             setMerchants(data);
+
+            // Initialize loading states for all merchants
+            const initialQuotas: Record<string, any> = {};
+            data.forEach(m => {
+                initialQuotas[m.id] = { loading: true };
+            });
+            setQuotas(initialQuotas);
+
+            // Fetch quotas asynchronously
+            data.forEach(async (m) => {
+                try {
+                    const quotaInfo = await fetchAdminMerchantQuota(m.id);
+                    setQuotas(prev => ({
+                        ...prev,
+                        [m.id]: {
+                            ...quotaInfo,
+                            loading: false
+                        }
+                    }));
+                } catch (error) {
+                    setQuotas(prev => ({
+                        ...prev,
+                        [m.id]: {
+                            upstream_quota_error: '无法连接服务: ' + (error instanceof Error ? error.message : String(error)),
+                            loading: false
+                        }
+                    }));
+                }
+            });
         } catch (error) {
             if (error instanceof Error) {
                 message.error('加载商户列表失败: ' + error.message);
@@ -79,26 +110,42 @@ export default function AdminPage() {
             ),
         },
         {
-            title: '额度消耗 (已用 / 总量)',
+            title: '额度状态',
             key: 'quota',
             width: 300,
             render: (_: any, record: AdminMerchantInfo) => {
-                const percent = Math.min(100, Math.round((record.quota_used / record.total_quota) * 100));
-                const remaining = record.total_quota - record.quota_used;
-                return (
-                    <div style={{ width: '100%' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                            <Text style={{ fontSize: 12 }}>{record.quota_used} / {record.total_quota}</Text>
-                            <Text style={{ fontSize: 12 }} type={remaining < 100 ? 'danger' : 'secondary'}>剩 {remaining}</Text>
+                const q = quotas[record.id];
+                if (!q || q.loading) {
+                    return <Text type="secondary" style={{ fontSize: 12 }}>加载中...</Text>;
+                }
+
+                if (q.upstream_quota_error) {
+                    return (
+                        <div style={{ width: '100%' }}>
+                            <Text type="danger" style={{ fontSize: 12 }}>
+                                {q.upstream_quota_error}
+                            </Text>
                         </div>
-                        <Progress
-                            percent={percent}
-                            size="small"
-                            status={percent >= 90 ? 'exception' : 'active'}
-                            showInfo={false}
-                        />
-                    </div>
-                );
+                    );
+                }
+
+                if (q.upstream_quota !== undefined && q.upstream_quota !== null) {
+                    return (
+                        <div style={{ width: '100%' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                                <Text style={{ fontSize: 12 }}>剩余额度: {q.upstream_quota}</Text>
+                            </div>
+                            <Progress
+                                percent={100} // Since we only know remaining, not total
+                                size="small"
+                                status="active"
+                                showInfo={false}
+                            />
+                        </div>
+                    );
+                }
+
+                return <Text type="secondary" style={{ fontSize: 12 }}>无数据</Text>;
             },
         },
         {

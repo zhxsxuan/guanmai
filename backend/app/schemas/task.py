@@ -85,6 +85,7 @@ class TaskCreate(BaseModel):
 class TaskUpdate(BaseModel):
     human_result: HumanEditResult | None = None
     status: TaskStatusEnum | None = None
+    assignee_id: UUID | None = Field(None, description="指派的审核员ID")
 
 
 class TaskConfirm(BaseModel):
@@ -109,6 +110,7 @@ class TaskResponse(BaseModel):
     status: TaskStatusEnum
     openapi_order_id: str | dict | list | None
     error_message: str | None
+    assignee_id: UUID | None
     created_at: datetime
     updated_at: datetime
 

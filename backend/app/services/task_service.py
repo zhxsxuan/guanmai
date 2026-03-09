@@ -152,7 +152,8 @@ class TaskService:
         created_before: datetime | None = None,
         receive_date: str | None = None,
         group_id: str | None = None,
-        reviewer_user_id: UUID | None = None,
+        assignee_id: UUID | None = None,
+        reviewer_uid: UUID | None = None,
         page: int = 1,
         page_size: int = 20,
     ) -> tuple[list[OrderTask], int]:
@@ -160,9 +161,11 @@ class TaskService:
         count_query = select(func.count(OrderTask.id)).where(OrderTask.merchant_id == self.merchant_id)
 
         # Permission isolation: operator only sees their assigned groups
-        if reviewer_user_id is not None:
-            allowed = await self._get_reviewer_allowed_groups(reviewer_user_id)
+        if reviewer_uid is not None:
+            allowed = await self._get_reviewer_allowed_groups(reviewer_uid)
             if allowed is not None:
+                if not allowed: # If allowed is empty, no tasks are visible
+                    return [], 0
                 query = query.where(OrderTask.group_id.in_(allowed))
                 count_query = count_query.where(OrderTask.group_id.in_(allowed))
 
@@ -170,6 +173,11 @@ class TaskService:
         if status is not None:
             query = query.where(OrderTask.status == status)
             count_query = count_query.where(OrderTask.status == status)
+
+        # Assignee filter
+        if assignee_id is not None:
+            query = query.where(OrderTask.assignee_id == assignee_id)
+            count_query = count_query.where(OrderTask.assignee_id == assignee_id)
 
         # Created date range filter
         if created_after is not None:

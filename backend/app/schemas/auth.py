@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 
 class LoginRequest(BaseModel):
+    merchant_name: str = Field(..., min_length=2, max_length=255)
     username: str = Field(..., min_length=2, max_length=100)
     password: str = Field(..., min_length=6, max_length=128)
 
@@ -70,6 +71,7 @@ class GroupBindingCreateRequest(BaseModel):
         None,
         description="门店别名到观麦客户ID映射，如 {'柠檬':'S12345'}",
     )
+    reviewer_user_ids: list[str] | None = Field(None, description="审核员 User ID 列表，空则所有人可见")
 
 
 class GroupBindingUpdateRequest(BaseModel):
@@ -78,6 +80,7 @@ class GroupBindingUpdateRequest(BaseModel):
     gm_customer_name: str | None = None
     salemenu_ids: list[str] | None = None
     store_mappings: dict[str, str] | None = None
+    reviewer_user_ids: list[str] | None = None
 
 
 class GroupBindingResponse(BaseModel):
@@ -88,6 +91,7 @@ class GroupBindingResponse(BaseModel):
     gm_customer_name: str | None = None
     salemenu_ids: list[str] | None = None
     store_mappings: dict[str, str] | None = None
+    reviewer_user_ids: list[str] | None = None
     created_at: str
 
     model_config = {"from_attributes": True}
@@ -123,8 +127,13 @@ class AdminMerchantRead(BaseModel):
     gm_group_id: str | None = None
     gm_appid: str | None = None
     gm_secret: str | None = None
+    yjy_access_key: str | None = None
+    yjy_access_secret: str | None = None
+    yjy_robot_key: str | None = None
     quota_used: int
     total_quota: int
+    upstream_quota: int | None = None
+    upstream_quota_error: str | None = None
     is_active: bool
     created_at: datetime
 
@@ -133,10 +142,16 @@ class AdminMerchantRead(BaseModel):
 
 class AdminMerchantCreate(BaseModel):
     name: str = Field(..., min_length=2, max_length=255)
+    admin_username: str = Field(..., min_length=2, max_length=100)
+    admin_password: str = Field(..., min_length=6, max_length=128)
+    admin_display_name: str = Field(..., min_length=1, max_length=100)
     gm_station_id: str | None = None
     gm_group_id: str | None = None
     gm_appid: str | None = None
     gm_secret: str | None = None
+    yjy_access_key: str | None = None
+    yjy_access_secret: str | None = None
+    yjy_robot_key: str | None = None
     total_quota: int = 1000
 
 
@@ -145,6 +160,9 @@ class AdminMerchantUpdate(BaseModel):
     gm_station_id: str | None = None
     gm_appid: str | None = None
     gm_secret: str | None = None
+    yjy_access_key: str | None = None
+    yjy_access_secret: str | None = None
+    yjy_robot_key: str | None = None
     total_quota: int | None = None
     is_active: bool | None = None
 

@@ -40,6 +40,7 @@ import type {
     TestAgentGroupOption,
     TestAgentTaskItem,
 } from '@/types/test-agent';
+import { useAuth } from '@/contexts/AuthContext';
 
 const { Title, Paragraph, Text } = Typography;
 const { TextArea } = Input;
@@ -53,6 +54,15 @@ const STATUS_COLOR: Record<string, string> = {
 export default function ManualOrderPage() {
     const router = useRouter();
     const { message } = App.useApp();
+    const { user } = useAuth();
+
+    // Prevent access for super_admin
+    useEffect(() => {
+        if (user && user.role === 'super_admin') {
+            void message.warning('超级管理员无权限访问此页面');
+            router.replace('/');
+        }
+    }, [user, router, message]);
 
     const [groups, setGroups] = useState<TestAgentGroupOption[]>([]);
     const [groupId, setGroupId] = useState('');

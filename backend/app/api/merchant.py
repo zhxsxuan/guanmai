@@ -26,6 +26,116 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/merchant", tags=["Merchant"])
 
 
+@router.get("/wx-groups")
+async def list_wx_groups(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict]:
+    """Fetch available WeChat groups from Youjiyun API for the current merchant.
+
+    Returns list of {wxid, nickname, member_count, head_img} for dropdown selector.
+    """
+    from app.services.yjy_client import yjy_manager
+
+    # Get merchant's yjy config
+    result = await db.execute(
+        select(Merchant).where(Merchant.id == current_user.merchant_id)
+    )
+    merchant = result.scalar_one_or_none()
+
+    if not merchant or not merchant.yjy_access_key or not merchant.yjy_robot_key:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="当前商户未配置有机云 API，无法获取微信群列表。请联系超级管理员配置。",
+        )
+
+    client = yjy_manager.get_client_for_merchant(str(current_user.merchant_id))
+    if not client:
+        # Create a temporary client just for this query
+        from app.services.yjy_client import YoujiyunClient
+        from app.config import settings as cfg
+        client = YoujiyunClient(
+            access_key=merchant.yjy_access_key,
+            access_secret=merchant.yjy_access_secret or "",
+            robot_key=merchant.yjy_robot_key,
+            api_url=cfg.yjy_api_url,
+        )
+
+    try:
+        groups = await client.get_group_list()
+        return [
+            {
+                "wxid": g.get("wxid", ""),
+                "nickname": g.get("nickName", "") or g.get("displayName", ""),
+                "member_count": g.get("groupMemberCount", 0),
+                "head_img": g.get("headImg", ""),
+            }
+            for g in groups
+            if g.get("wxid", "").endswith("@chatroom")
+        ]
+    except Exception as e:
+        logger.error("Failed to fetch wx groups from Youjiyun: %s", e)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"获取微信群列表失败: {e}",
+        )
+
+
+@router.get("/yjy-config")
+async def get_yjy_config(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """获取当前商户的有机云配置信息（隐藏密码类字段）。"""
+    _require_admin(current_user)
+    result = await db.execute(
+        select(Merchant).where(Merchant.id == current_user.merchant_id)
+    )
+    merchant = result.scalar_one_or_none()
+    if not merchant:
+        raise HTTPException(status_code=404, detail="商户不存在")
+    return {
+        "yjy_access_key": merchant.yjy_access_key or "",
+        "yjy_access_secret_set": bool(merchant.yjy_access_secret),
+        "yjy_robot_key": merchant.yjy_robot_key or "",
+    }
+
+
+from pydantic import BaseModel as _BaseModel
+
+class _YjyConfigUpdate(_BaseModel):
+    yjy_access_key: str | None = None
+    yjy_access_secret: str | None = None
+    yjy_robot_key: str | None = None
+
+
+@router.patch("/yjy-config")
+async def update_yjy_config(
+    data: _YjyConfigUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """商户管理员更新自己的有机云配置。"""
+    _require_admin(current_user)
+    result = await db.execute(
+        select(Merchant).where(Merchant.id == current_user.merchant_id)
+    )
+    merchant = result.scalar_one_or_none()
+    if not merchant:
+        raise HTTPException(status_code=404, detail="商户不存在")
+
+    update_fields = data.model_dump(exclude_unset=True)
+    for field, value in update_fields.items():
+        setattr(merchant, field, value)
+    await db.flush()
+
+    return {
+        "yjy_access_key": merchant.yjy_access_key or "",
+        "yjy_access_secret_set": bool(merchant.yjy_access_secret),
+        "yjy_robot_key": merchant.yjy_robot_key or "",
+        "message": "有机云配置已更新，重启后生效",
+    }
+
 @router.get("/quota", response_model=QuotaInfo)
 async def get_quota(
     current_user: User = Depends(get_current_user),
@@ -45,26 +155,25 @@ async def get_quota(
     if merchant is None:
         return QuotaInfo(available_quota=0, is_active=False, name="商户不存在")
 
-    # Try Guanmai API first (primary source)
-    client = get_guanmai_client_for_merchant(merchant)
-    if client.is_configured:
-        try:
-            data = await client.get_subscription_quota()
-            return QuotaInfo(
-                available_quota=data.get("available_quota", 0),
-                is_active=bool(data.get("is_active", 0)),
-                name=data.get("name", merchant.name or ""),
-            )
-        except Exception as e:
-            logger.warning("Guanmai quota API unavailable, falling back to local: %s", e)
-
-    # Fallback: local quota tracking
-    local_remaining = merchant.total_quota - merchant.quota_used
-    return QuotaInfo(
-        available_quota=local_remaining,
-        is_active=merchant.is_active,
-        name=merchant.name or "",
-    )
+    # Try Guanmai API
+    try:
+        client = get_guanmai_client_for_merchant(merchant)
+    except RuntimeError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+        
+    try:
+        data = await client.get_subscription_quota()
+        return QuotaInfo(
+            available_quota=data.get("available_quota", 0),
+            is_active=bool(data.get("is_active", 0)),
+            name=data.get("name", merchant.name or ""),
+        )
+    except Exception as e:
+        logger.error("Failed to fetch Guanmai quota API: %s", e)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"无法从观麦服务器获取额度信息: {e}"
+        )
 
 
 def _require_admin(user: User) -> None:
@@ -81,6 +190,29 @@ async def list_operators(
     db: AsyncSession = Depends(get_db),
 ) -> list[OperatorResponse]:
     _require_admin(current_user)
+    service = AuthService(db)
+    users = await service.list_operators(current_user.merchant_id)
+    return [
+        OperatorResponse(
+            id=u.id,
+            username=u.username,
+            display_name=u.display_name,
+            role=u.role.value,
+            is_active=u.is_active,
+            created_at=u.created_at.isoformat(),
+        )
+        for u in users
+    ]
+
+
+@router.get("/auditors", response_model=list[OperatorResponse])
+async def list_auditors(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[OperatorResponse]:
+    """List all operators for the current merchant (accessible by any merchant user).
+    Used to populate the assignee dropdown for task filtering.
+    """
     service = AuthService(db)
     users = await service.list_operators(current_user.merchant_id)
     return [
@@ -162,6 +294,7 @@ async def list_group_bindings(
             gm_customer_name=b.gm_customer_name,
             salemenu_ids=b.salemenu_ids,
             store_mappings=b.store_mappings,
+            reviewer_user_ids=b.reviewer_user_ids,
             created_at=b.created_at.isoformat(),
         )
         for b in bindings
@@ -196,6 +329,7 @@ async def create_group_binding(
         gm_customer_name=data.gm_customer_name,
         salemenu_ids=data.salemenu_ids,
         store_mappings=data.store_mappings,
+        reviewer_user_ids=data.reviewer_user_ids,
     )
     db.add(binding)
     await db.flush()
@@ -209,6 +343,7 @@ async def create_group_binding(
         gm_customer_name=binding.gm_customer_name,
         salemenu_ids=binding.salemenu_ids,
         store_mappings=binding.store_mappings,
+        reviewer_user_ids=binding.reviewer_user_ids,
         created_at=binding.created_at.isoformat(),
     )
 
@@ -246,6 +381,7 @@ async def update_group_binding(
         gm_customer_name=binding.gm_customer_name,
         salemenu_ids=binding.salemenu_ids,
         store_mappings=binding.store_mappings,
+        reviewer_user_ids=binding.reviewer_user_ids,
         created_at=binding.created_at.isoformat(),
     )
 

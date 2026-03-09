@@ -63,11 +63,16 @@ class AuthService:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
 
-    async def authenticate(self, username: str, password: str) -> User | None:
+    async def authenticate(self, merchant_name: str, username: str, password: str) -> User | None:
         """Verify credentials and return user, or None if invalid."""
         result = await self.db.execute(
             select(User)
-            .where(User.username == username, User.is_active.is_(True))
+            .join(Merchant, User.merchant_id == Merchant.id)
+            .where(
+                User.username == username,
+                Merchant.name == merchant_name,
+                User.is_active.is_(True)
+            )
             .options(selectinload(User.merchant))
         )
         users = result.scalars().all()
@@ -83,16 +88,21 @@ class AuthService:
         username: str,
         password: str,
         display_name: str,
+        **kwargs
     ) -> tuple[Merchant, User]:
         """Register a new merchant with an admin user."""
-        # Check username uniqueness
-        existing = await self.db.execute(
-            select(User).where(User.username == username)
-        )
-        if existing.scalar_one_or_none() is not None:
-            raise ValueError("用户名已存在")
+        # Check username uniqueness (scoped to merchant, but merchant doesn't exist yet, we can skip global check or do a scoped check)
+        # Actually since the merchant is new, no users exist for it yet, so it is safe to proceed without a select.
+        pass
 
-        merchant = Merchant(name=merchant_name)
+        merchant = Merchant(
+            name=merchant_name,
+            gm_station_id=kwargs.get("gm_station_id"),
+            gm_group_id=kwargs.get("gm_group_id"),
+            gm_appid=kwargs.get("gm_appid"),
+            gm_secret=kwargs.get("gm_secret"),
+            total_quota=kwargs.get("total_quota", 1000)
+        )
         self.db.add(merchant)
         await self.db.flush()
 
@@ -128,10 +138,13 @@ class AuthService:
     ) -> User:
         """Create a new operator for a merchant (called by admin)."""
         existing = await self.db.execute(
-            select(User).where(User.username == username)
+            select(User).where(
+                User.username == username,
+                User.merchant_id == merchant_id
+            )
         )
         if existing.scalar_one_or_none() is not None:
-            raise ValueError("用户名已存在")
+            raise ValueError("该商户下此用户名已存在")
 
         user = User(
             merchant_id=merchant_id,
