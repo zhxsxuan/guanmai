@@ -31,7 +31,8 @@ import dayjs from 'dayjs';
 import type { HumanEditItem, HumanDateGroup, OrderTask, ParsedItem, ParsedDateGroup } from '@/types';
 import { TaskStatus } from '@/types';
 import type { GroupBindingInfo } from '@/types/auth';
-import { confirmTask, fetchTask, updateTask, fetchGroupBindings } from '@/services/api';
+import { confirmTask, fetchTask, updateTask, fetchGroupBindings, searchSkus } from '@/services/api';
+import type { SKUSearchItem } from '@/services/api';
 import { ManualSkuDialog } from '../components/ManualSkuDialog';
 import { ImageViewer } from '../components/ImageViewer';
 
@@ -127,6 +128,59 @@ export default function TaskDetailPage() {
     const [customerInfo, setCustomerInfo] = useState<{ id: string; name: string } | null>(null);
     // Per-group delivery time: key = groupIdx, value = [beginTime, endTime]
     const [groupReceiveTimes, setGroupReceiveTimes] = useState<Record<number, [dayjs.Dayjs, dayjs.Dayjs]>>({});
+
+    // SKU search
+    const [skuSearchOptions, setSkuSearchOptions] = useState<SKUSearchItem[]>([]);
+    const [skuSearchLoading, setSkuSearchLoading] = useState(false);
+    const skuSearchTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const handleSkuSearch = (keyword: string) => {
+        if (skuSearchTimerRef.current) clearTimeout(skuSearchTimerRef.current);
+        if (!keyword.trim()) {
+            setSkuSearchOptions([]);
+            return;
+        }
+        skuSearchTimerRef.current = setTimeout(async () => {
+            setSkuSearchLoading(true);
+            try {
+                const res = await searchSkus({ q: keyword, customer_id: customerInfo?.id, page_size: 20 });
+                setSkuSearchOptions(res.items);
+            } catch {
+                setSkuSearchOptions([]);
+            } finally {
+                setSkuSearchLoading(false);
+            }
+        }, 300);
+    };
+
+    const handleSkuSelect = (value: string, groupIdx: number, itemIdx: number) => {
+        const sku = skuSearchOptions.find((s) => s.gm_sku_id === value);
+        if (sku) {
+            setEditGroups((prev) => {
+                if (!prev) return prev;
+                return prev.map((g, gi) => {
+                    if (gi !== groupIdx) return g;
+                    return {
+                        ...g,
+                        items: g.items.map((item, ii) =>
+                            ii === itemIdx
+                                ? {
+                                    ...item,
+                                    sku_id: sku.gm_sku_id,
+                                    sku_name: sku.name,
+                                    unit_price: sku.sale_price ?? item.unit_price,
+                                    unit: sku.sale_unit ?? item.unit,
+                                    sale_unit: sku.sale_unit ?? item.sale_unit,
+                                    unit_warning: false,
+                                }
+                                : item,
+                        ),
+                    };
+                });
+            });
+        }
+        setSkuSearchOptions([]);
+    };
 
     const isEditable = task?.status === TaskStatus.PENDING;
 
@@ -578,11 +632,26 @@ export default function TaskDetailPage() {
                                             />
                                         </Form.Item>
                                         <Form.Item label='商品名' style={{ flex: 3, minWidth: 160, marginBottom: 0 }}>
-                                            <Input
-                                                value={item.sku_name}
-                                                onChange={(e) => updateGroupItem(groupIdx, idx, 'sku_name', e.target.value)}
+                                            <Select
+                                                showSearch
+                                                value={item.sku_name || undefined}
+                                                placeholder='搜索商品库...'
+                                                filterOption={false}
+                                                onSearch={handleSkuSearch}
+                                                onSelect={(value: string) => handleSkuSelect(value, groupIdx, idx)}
+                                                onChange={(value: string) => {
+                                                    if (!value) updateGroupItem(groupIdx, idx, 'sku_name', '');
+                                                }}
+                                                onBlur={() => setSkuSearchOptions([])}
+                                                loading={skuSearchLoading}
                                                 disabled={!isEditable || submitted}
                                                 size='small'
+                                                allowClear
+                                                notFoundContent={skuSearchLoading ? <Spin size='small' /> : '无匹配商品'}
+                                                options={skuSearchOptions.map((s) => ({
+                                                    value: s.gm_sku_id,
+                                                    label: `${s.name}${s.sale_price != null ? ` ¥${s.sale_price}` : ''}${s.sale_unit ? `/${s.sale_unit}` : ''}`,
+                                                }))}
                                             />
                                         </Form.Item>
                                         <Form.Item label='数量' style={{ width: 90, marginBottom: 0 }}>

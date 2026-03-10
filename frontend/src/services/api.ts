@@ -285,6 +285,28 @@ export async function createSku(data: SkuCreateRequest): Promise<{ sku_id: strin
     });
 }
 
+// ── SKU Search API ──────────────────────────────────────────────────
+
+export interface SKUSearchItem {
+    gm_sku_id: string;
+    name: string;
+    sale_unit: string | null;
+    sale_price: number | null;
+    std_unit: string | null;
+}
+
+export async function searchSkus(params: {
+    q: string;
+    customer_id?: string;
+    page_size?: number;
+}): Promise<{ items: SKUSearchItem[]; total: number }> {
+    const sp = new URLSearchParams();
+    sp.set('q', params.q);
+    if (params.customer_id) sp.set('customer_id', params.customer_id);
+    sp.set('page_size', String(params.page_size ?? 20));
+    return apiFetch<{ items: SKUSearchItem[]; total: number }>(`/sku/list?${sp.toString()}`);
+}
+
 // ── Merchant Management API ──────────────────────────────────────────
 
 export async function fetchOperators(): Promise<OperatorInfo[]> {
