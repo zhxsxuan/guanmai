@@ -91,9 +91,22 @@ class GuanmaiClient:
 
         max_retries = 3
         for attempt in range(max_retries):
+            req_id = uuid.uuid4().hex
             try:
                 client = self._get_http()
-                resp = await client.get(f"{self.BASE_URL}{path}", params=all_params)
+                logger.info(
+                    "Guanmai API GET: url=%s%s, req_id=%s, params=%s",
+                    self.BASE_URL, path, req_id, {k: v for k, v in all_params.items() if k != "access_token"},
+                )
+                resp = await client.get(
+                    f"{self.BASE_URL}{path}",
+                    params=all_params,
+                    headers={"x-guanmai-request-id": req_id},
+                )
+                logger.info(
+                    "Guanmai API GET response: url=%s%s, req_id=%s, status_code=%d",
+                    self.BASE_URL, path, req_id, resp.status_code,
+                )
                 resp.raise_for_status()
                 return resp.json()
             except (httpx.ReadError, httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadTimeout) as e:
@@ -111,6 +124,10 @@ class GuanmaiClient:
             req_id = uuid.uuid4().hex  # random UUID without dashes
             try:
                 client = self._get_http()
+                logger.info(
+                    "Guanmai API POST: url=%s%s, req_id=%s, payload=%s",
+                    self.BASE_URL, path, req_id, data or {},
+                )
                 resp = await client.post(
                     f"{self.BASE_URL}{path}",
                     params={"access_token": token},
@@ -118,7 +135,7 @@ class GuanmaiClient:
                     headers={"x-guanmai-request-id": req_id},
                 )
                 logger.info(
-                    "Guanmai API POST: path=%s, req_id=%s, status_code=%d",
+                    "Guanmai API POST response: path=%s, req_id=%s, status_code=%d",
                     path, req_id, resp.status_code
                 )
                 resp.raise_for_status()
