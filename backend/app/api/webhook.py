@@ -360,7 +360,21 @@ async def receive_subscription_message(
                 order_habits=habits_str if habits_str else None,
             )
 
-            if not llm_result or not llm_result.get("items"):
+            if not llm_result:
+                logger.info("No result from image LLM, ignoring")
+                return
+
+            # Flatten date_groups into top-level items if needed
+            all_items = list(llm_result.get("items") or [])
+            date_groups = llm_result.get("date_groups") or []
+            if not all_items and isinstance(date_groups, list):
+                for g in date_groups:
+                    store = g.get("store_name", "默认") or "默认"
+                    for item in (g.get("items") or []):
+                        item.setdefault("store_name", store)
+                        all_items.append(item)
+
+            if not all_items:
                 logger.info("No items extracted from image, ignoring")
                 return
 
@@ -371,7 +385,7 @@ async def receive_subscription_message(
             async with async_session_factory() as fresh_db:
                 # Build args similar to what LLM function calling would produce
                 items_for_agent = []
-                for item in llm_result.get("items", []):
+                for item in all_items:
                     items_for_agent.append({
                         "raw_name": item.get("raw_name", ""),
                         "quantity": item.get("quantity"),

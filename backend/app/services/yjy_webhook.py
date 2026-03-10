@@ -1,6 +1,8 @@
 import asyncio
 import logging
 import base64
+import re
+import time
 import uuid
 
 import httpx
@@ -11,6 +13,67 @@ from app.models.merchant import GroupBinding
 from app.api.webhook import notify_wechat_group
 
 logger = logging.getLogger(__name__)
+
+# ── Image URL extraction ──────────────────────────────────────────────
+
+def _extract_image_url(msg: dict) -> str | None:
+    """Extract image URL from YJY message payload.
+
+    YJY sends two events per image:
+      1. type="chat.message" msgType=3  → picThumbnail + XML content w/ CDN URLs
+      2. type="message.image" msgType=3 → pic (full-image direct URL)
+
+    Priority: pic > picThumbnail > XML cdnmidimgurl > XML cdnthumburl > content starts with http
+    """
+    # 1. Direct pic URL (from message.image — full resolution)
+    url = msg.get("pic")
+    if url and isinstance(url, str) and url.startswith("http"):
+        return url.strip()
+
+    # 2. Thumbnail URL (from chat.message)
+    url = msg.get("picThumbnail")
+    if url and isinstance(url, str) and url.startswith("http"):
+        return url.strip()
+
+    # 3. Parse XML content for CDN URLs
+    content = msg.get("content", "")
+    if isinstance(content, str) and "<img" in content:
+        for attr in ("cdnmidimgurl", "cdnthumburl"):
+            m = re.search(rf'{attr}="([^"]+)"', content)
+            if m:
+                cdn_url = m.group(1)
+                if cdn_url.startswith("http"):
+                    return cdn_url.strip()
+
+    # 4. Fallback: content itself is a URL
+    if isinstance(content, str) and content.strip().startswith("http"):
+        return content.strip()
+
+    return None
+
+
+# ── Deduplication (chat.message + message.image for same photo) ───────
+
+_recent_image_ids: dict[str, float] = {}  # msgSvrID -> timestamp
+
+
+def _is_duplicate_image(msg: dict) -> bool:
+    """Return True if this msgSvrID was already seen within the last 60 s."""
+    msg_svr_id = str(msg.get("msgSvrID", ""))
+    if not msg_svr_id:
+        return False
+
+    now = time.time()
+    # Evict stale entries
+    stale = [k for k, v in _recent_image_ids.items() if now - v > 60]
+    for k in stale:
+        del _recent_image_ids[k]
+
+    if msg_svr_id in _recent_image_ids:
+        return True
+    _recent_image_ids[msg_svr_id] = now
+    return False
+
 
 async def handle_yjy_message(msg: dict, robot_key: str = "") -> None:
     """Handle incoming message from Youjiyun WebSocket.
@@ -25,9 +88,6 @@ async def handle_yjy_message(msg: dict, robot_key: str = "") -> None:
     if msg_type not in ("chat.message", "message.image"):
         return
         
-    import json
-    with open("yjy_debug_msg.json", "w", encoding="utf-8") as f:
-        json.dump(msg, f, ensure_ascii=False, indent=2)
     
     # Check if it's a group message
     is_room = msg.get("isChatRoomMessage", 0)
@@ -96,23 +156,25 @@ async def handle_yjy_message(msg: dict, robot_key: str = "") -> None:
 
         # Image Message (msgType = 3 or type="message.image")
         elif content_type == 3 or msg_type == "message.image":
-            # NOTE: The Youjiyun API doc is missing details on how image payloads look when received.
-            # We assume it provides a URL in `content` or `pic` or `url`.
-            # We need to test this in production and adjust.
-            img_url = msg.get("pic") or msg.get("url")
-            
-            # If it's pure XML in content (often happens in wx bots), we might need to parse it,
-            # but for now let's hope Youjiyun provides a direct URL.
-            content_field = msg.get("content", "")
-            if not img_url and isinstance(content_field, str) and content_field.startswith("http"):
-                img_url = content_field
-                
+            img_url = _extract_image_url(msg)
+
+            if not img_url:
+                # Don't mark as seen — the companion message.image may carry a valid URL
+                logger.info("No image URL in this YJY message (type=%s, msgSvrID=%s), waiting for companion event",
+                            msg_type, msg.get("msgSvrID"))
+                return
+
+            # Deduplicate AFTER we know we have a usable URL.
+            # YJY sends both chat.message and message.image for the same photo;
+            # only process whichever arrives first WITH a URL.
+            if _is_duplicate_image(msg):
+                logger.info("Duplicate image (msgSvrID=%s), skipping", msg.get("msgSvrID"))
+                return
+
             from app.services.context_service import save_message
             await save_message(db, group_id, user_id, "user", "[图片消息]")
-            
-            if not img_url:
-                logger.warning("Received YJY image message but could not find image URL. Raw payload: %s", msg)
-                return
+
+            logger.info("Extracted image URL: %s", img_url)
 
             # Fire off background task to download and parse image
             asyncio.create_task(
@@ -162,15 +224,31 @@ async def _process_yjy_image_order(group_id: str, user_id: str, img_url: str, me
                 order_habits=habits_str if habits_str else None,
             )
 
-            if not llm_result or not llm_result.get("items"):
+            if not llm_result:
+                logger.info("No result from YJY image LLM.")
+                return
+
+            # Flatten date_groups into top-level items if needed
+            all_items = list(llm_result.get("items") or [])
+            date_groups = llm_result.get("date_groups") or []
+            if not all_items and isinstance(date_groups, list):
+                for g in date_groups:
+                    store = g.get("store_name", "默认") or "默认"
+                    for item in (g.get("items") or []):
+                        item.setdefault("store_name", store)
+                        all_items.append(item)
+
+            if not all_items:
                 logger.info("No items extracted from YJY image.")
                 return
+
+            logger.info("Extracted %d items from YJY image (date_groups=%d)", len(all_items), len(date_groups))
 
             # Create Order
             from app.services.agent_service import _handle_create_order
             
             items_for_agent = []
-            for item in llm_result.get("items", []):
+            for item in all_items:
                 items_for_agent.append({
                     "raw_name": item.get("raw_name", ""),
                     "quantity": item.get("quantity"),

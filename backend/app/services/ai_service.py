@@ -730,7 +730,11 @@ async def _call_llm_with_image(
         response.raise_for_status()
         result = response.json()
 
-    return _parse_llm_json(result["choices"][0]["message"]["content"])
+    raw_content = result["choices"][0]["message"]["content"]
+    logger.info("Vision LLM raw response (first 500 chars): %s", raw_content[:500])
+    parsed = _parse_llm_json(raw_content)
+    logger.info("Vision LLM parsed result: %d items", len(parsed.get("items", [])))
+    return parsed
 
 
 # 鈹€鈹€ Image Classification 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
