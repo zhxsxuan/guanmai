@@ -1,5 +1,6 @@
 """FastAPI application entry point."""
 
+import logging
 import os
 
 from fastapi import FastAPI
@@ -18,6 +19,13 @@ app = FastAPI(
     version=settings.app_version,
     docs_url="/docs",
     redoc_url="/redoc",
+)
+
+# Configure logging to stdout
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
 )
 @app.on_event("startup")
 async def startup_event():
