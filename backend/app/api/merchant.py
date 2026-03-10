@@ -43,30 +43,25 @@ async def list_wx_groups(
     )
     merchant = result.scalar_one_or_none()
 
-    if not merchant or not merchant.yjy_access_key or not merchant.yjy_robot_key:
+    if not merchant or not merchant.yjy_robot_key:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="当前商户未配置有机云 API，无法获取微信群列表。请联系超级管理员配置。",
+            detail="当前商户未配置有机云机器人 Key，无法获取微信群列表。",
         )
 
-    client = yjy_manager.get_client_for_merchant(str(current_user.merchant_id))
+    client = yjy_manager.get_client()
     if not client:
-        # Create a temporary client just for this query
-        from app.services.yjy_client import YoujiyunClient
-        from app.config import settings as cfg
-        client = YoujiyunClient(
-            access_key=merchant.yjy_access_key,
-            access_secret=merchant.yjy_access_secret or "",
-            robot_key=merchant.yjy_robot_key,
-            api_url=cfg.yjy_api_url,
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="全局有机云账号未配置。请联系系统管理员配置环境变量。",
         )
 
     try:
-        groups = await client.get_group_list()
+        groups = await client.get_group_list(robot_key=merchant.yjy_robot_key)
         return [
             {
                 "wxid": g.get("wxid", ""),
-                "nickname": g.get("nickName", "") or g.get("displayName", ""),
+                "nickname": g.get("nickName") or g.get("displayName") or f"未知群聊 ({g.get('wxid', '')})",
                 "member_count": g.get("groupMemberCount", 0),
                 "head_img": g.get("headImg", ""),
             }
@@ -86,7 +81,7 @@ async def get_yjy_config(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """获取当前商户的有机云配置信息（隐藏密码类字段）。"""
+    """获取当前商户的有机云配置信息。"""
     _require_admin(current_user)
     result = await db.execute(
         select(Merchant).where(Merchant.id == current_user.merchant_id)
@@ -94,9 +89,10 @@ async def get_yjy_config(
     merchant = result.scalar_one_or_none()
     if not merchant:
         raise HTTPException(status_code=404, detail="商户不存在")
+        
+    from app.services.yjy_client import yjy_manager
     return {
-        "yjy_access_key": merchant.yjy_access_key or "",
-        "yjy_access_secret_set": bool(merchant.yjy_access_secret),
+        "global_yjy_configured": yjy_manager.is_global_configured,
         "yjy_robot_key": merchant.yjy_robot_key or "",
     }
 
@@ -104,8 +100,6 @@ async def get_yjy_config(
 from pydantic import BaseModel as _BaseModel
 
 class _YjyConfigUpdate(_BaseModel):
-    yjy_access_key: str | None = None
-    yjy_access_secret: str | None = None
     yjy_robot_key: str | None = None
 
 
@@ -129,11 +123,13 @@ async def update_yjy_config(
         setattr(merchant, field, value)
     await db.flush()
 
+    from app.services.yjy_client import yjy_manager
+    await yjy_manager.reload_merchant_mappings()
+
     return {
-        "yjy_access_key": merchant.yjy_access_key or "",
-        "yjy_access_secret_set": bool(merchant.yjy_access_secret),
+        "global_yjy_configured": yjy_manager.is_global_configured,
         "yjy_robot_key": merchant.yjy_robot_key or "",
-        "message": "有机云配置已更新，重启后生效",
+        "message": "机器微信号已更新",
     }
 
 @router.get("/quota", response_model=QuotaInfo)
@@ -292,7 +288,6 @@ async def list_group_bindings(
             wx_group_name=b.wx_group_name,
             gm_customer_id=b.gm_customer_id,
             gm_customer_name=b.gm_customer_name,
-            salemenu_ids=b.salemenu_ids,
             store_mappings=b.store_mappings,
             reviewer_user_ids=b.reviewer_user_ids,
             created_at=b.created_at.isoformat(),
@@ -327,7 +322,6 @@ async def create_group_binding(
         wx_group_name=data.wx_group_name,
         gm_customer_id=data.gm_customer_id,
         gm_customer_name=data.gm_customer_name,
-        salemenu_ids=data.salemenu_ids,
         store_mappings=data.store_mappings,
         reviewer_user_ids=data.reviewer_user_ids,
     )
@@ -341,7 +335,6 @@ async def create_group_binding(
         wx_group_name=binding.wx_group_name,
         gm_customer_id=binding.gm_customer_id,
         gm_customer_name=binding.gm_customer_name,
-        salemenu_ids=binding.salemenu_ids,
         store_mappings=binding.store_mappings,
         reviewer_user_ids=binding.reviewer_user_ids,
         created_at=binding.created_at.isoformat(),
@@ -379,7 +372,6 @@ async def update_group_binding(
         wx_group_name=binding.wx_group_name,
         gm_customer_id=binding.gm_customer_id,
         gm_customer_name=binding.gm_customer_name,
-        salemenu_ids=binding.salemenu_ids,
         store_mappings=binding.store_mappings,
         reviewer_user_ids=binding.reviewer_user_ids,
         created_at=binding.created_at.isoformat(),

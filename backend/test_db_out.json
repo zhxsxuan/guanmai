@@ -1,0 +1,54 @@
+{
+  "found": true,
+  "merchant_id": "8832c32a-c3d4-4caf-b760-432b7105fe20",
+  "all_groups": [
+    [
+      "Test Group",
+      "test_group_001"
+    ],
+    [
+      "test",
+      "test2"
+    ],
+    [
+      "",
+      "李's"
+    ],
+    [
+      "Test Real Group",
+      "test_real_fed257"
+    ],
+    [
+      "Test Real Group",
+      "test_real_bae459"
+    ],
+    [
+      "Test Group",
+      "test_group"
+    ],
+    [
+      "",
+      "test"
+    ],
+    [
+      "echo???",
+      "echo"
+    ],
+    [
+      "",
+      "test-multi-date-group"
+    ],
+    [
+      "",
+      "test"
+    ],
+    [
+      "",
+      "测试"
+    ],
+    [
+      "未知群聊 (52081255232@chatroom)",
+      "52081255232@chatroom"
+    ]
+  ]
+}

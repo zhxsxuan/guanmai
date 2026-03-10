@@ -66,7 +66,6 @@ class GroupBindingCreateRequest(BaseModel):
     wx_group_name: str = Field("", max_length=255, description="微信群名称")
     gm_customer_id: str | None = Field(None, max_length=100, description="观麦客户ID")
     gm_customer_name: str | None = Field(None, max_length=255, description="观麦客户名称")
-    salemenu_ids: list[str] | None = Field(None, description="绑定的报价单ID列表")
     store_mappings: dict[str, str] | None = Field(
         None,
         description="门店别名到观麦客户ID映射，如 {'柠檬':'S12345'}",
@@ -78,7 +77,6 @@ class GroupBindingUpdateRequest(BaseModel):
     wx_group_name: str | None = None
     gm_customer_id: str | None = None
     gm_customer_name: str | None = None
-    salemenu_ids: list[str] | None = None
     store_mappings: dict[str, str] | None = None
     reviewer_user_ids: list[str] | None = None
 
@@ -89,7 +87,6 @@ class GroupBindingResponse(BaseModel):
     wx_group_name: str
     gm_customer_id: str | None = None
     gm_customer_name: str | None = None
-    salemenu_ids: list[str] | None = None
     store_mappings: dict[str, str] | None = None
     reviewer_user_ids: list[str] | None = None
     created_at: str
@@ -127,8 +124,6 @@ class AdminMerchantRead(BaseModel):
     gm_group_id: str | None = None
     gm_appid: str | None = None
     gm_secret: str | None = None
-    yjy_access_key: str | None = None
-    yjy_access_secret: str | None = None
     yjy_robot_key: str | None = None
     quota_used: int
     total_quota: int
@@ -149,8 +144,6 @@ class AdminMerchantCreate(BaseModel):
     gm_group_id: str | None = None
     gm_appid: str | None = None
     gm_secret: str | None = None
-    yjy_access_key: str | None = None
-    yjy_access_secret: str | None = None
     yjy_robot_key: str | None = None
     total_quota: int = 1000
 
@@ -160,8 +153,6 @@ class AdminMerchantUpdate(BaseModel):
     gm_station_id: str | None = None
     gm_appid: str | None = None
     gm_secret: str | None = None
-    yjy_access_key: str | None = None
-    yjy_access_secret: str | None = None
     yjy_robot_key: str | None = None
     total_quota: int | None = None
     is_active: bool | None = None

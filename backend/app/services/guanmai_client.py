@@ -396,6 +396,7 @@ class GuanmaiClient:
             "order_id": order_id,
             "products": products,
         }
+        logger.info(">>> add_order_sku payload: %s", payload)
         result = await self._post("/order/sku/create/1.0", payload)
         return result
 
@@ -414,6 +415,7 @@ class GuanmaiClient:
             "order_id": order_id,
             "products": products,
         }
+        logger.info(">>> update_order_sku payload: %s", payload)
         result = await self._post("/order/sku/update/1.0", payload)
         return result
 

@@ -17,7 +17,7 @@ import {
     Typography,
     Select,
 } from 'antd';
-import { DeleteOutlined, EditOutlined, LinkOutlined, MinusCircleOutlined, PlusOutlined, TeamOutlined, RobotOutlined } from '@ant-design/icons';
+import { DeleteOutlined, EditOutlined, LinkOutlined, PlusOutlined, TeamOutlined, RobotOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 
 import type { GroupBindingInfo, OperatorInfo } from '@/types/auth';
@@ -41,12 +41,10 @@ type GroupForm = {
     wx_group_name: string;
     gm_customer_id?: string;
     gm_customer_name?: string;
-    salemenu_ids?: string[];
-    store_rows?: { alias: string; customer_id: string }[];
+    store_customer_ids?: string[];
     reviewer_user_ids?: string[];
 };
 
-type SalemenuOption = { id: string; name: string };
 type GMCustomer = { customer_id: string; customer_name: string };
 type WxGroupOption = { wxid: string; nickname: string; member_count: number };
 
@@ -69,7 +67,6 @@ export default function SettingsPage() {
     const [grpForm] = Form.useForm<GroupForm>();
 
     /* ── Selector options ── */
-    const [salemenus, setSalemenus] = useState<SalemenuOption[]>([]);
     const [gmCustomers, setGmCustomers] = useState<GMCustomer[]>([]);
     const [optionsLoading, setOptionsLoading] = useState(false);
 
@@ -78,9 +75,8 @@ export default function SettingsPage() {
     const [wxGroupsLoading, setWxGroupsLoading] = useState(false);
 
     /* -- YJY config -- */
-    const [yjyForm] = Form.useForm<{ yjy_access_key: string; yjy_access_secret: string; yjy_robot_key: string }>();
+    const [yjyForm] = Form.useForm<{ yjy_robot_key: string }>();
     const [yjySaving, setYjySaving] = useState(false);
-    const [yjySecretSet, setYjySecretSet] = useState(false);
 
     /* ────────────── Data loading ────────────── */
 
@@ -101,11 +97,7 @@ export default function SettingsPage() {
     const loadOptions = useCallback(async () => {
         setOptionsLoading(true);
         try {
-            const [smRes, custRes] = await Promise.all([
-                apiFetch<{ data: SalemenuOption[] }>('/product/salemenus').catch(() => ({ data: [] })),
-                apiFetch<{ customers: GMCustomer[]; total: number }>('/sku/gm-customers').catch(() => ({ customers: [], total: 0 })),
-            ]);
-            setSalemenus(smRes.data || []);
+            const custRes = await apiFetch<{ customers: GMCustomer[]; total: number }>('/sku/gm-customers').catch(() => ({ customers: [], total: 0 }));
             setGmCustomers(custRes.customers || []);
         } catch { /* ignore */ }
         finally { setOptionsLoading(false); }
@@ -127,9 +119,8 @@ export default function SettingsPage() {
         // Load YJY config
         (async () => {
             try {
-                const cfg = await apiFetch<{ yjy_access_key: string; yjy_access_secret_set: boolean; yjy_robot_key: string }>('/merchant/yjy-config');
-                yjyForm.setFieldsValue({ yjy_access_key: cfg.yjy_access_key, yjy_robot_key: cfg.yjy_robot_key, yjy_access_secret: '' });
-                setYjySecretSet(cfg.yjy_access_secret_set);
+                const cfg = await apiFetch<{ global_yjy_configured: boolean; yjy_robot_key: string }>('/merchant/yjy-config');
+                yjyForm.setFieldsValue({ yjy_robot_key: cfg.yjy_robot_key });
             } catch { /* not configured yet */ }
         })();
     }, [loadOperators, loadGroups, loadOptions, yjyForm]);
@@ -153,14 +144,10 @@ export default function SettingsPage() {
         try {
             const values = await yjyForm.validateFields();
             const payload: Record<string, string> = {};
-            if (values.yjy_access_key) payload.yjy_access_key = values.yjy_access_key;
-            if (values.yjy_access_secret) payload.yjy_access_secret = values.yjy_access_secret;
             if (values.yjy_robot_key) payload.yjy_robot_key = values.yjy_robot_key;
             setYjySaving(true);
             await apiFetch('/merchant/yjy-config', { method: 'PATCH', body: JSON.stringify(payload), headers: { 'Content-Type': 'application/json' } });
-            void message.success('有机云配置已保存，重启后生效');
-            yjyForm.setFieldValue('yjy_access_secret', '');
-            setYjySecretSet(true);
+            void message.success('机器微信号已更新');
         } catch (err) {
             if (err instanceof Error) void message.error(err.message);
         } finally {
@@ -176,28 +163,30 @@ export default function SettingsPage() {
 
     const openEditGroup = (record: GroupBindingInfo) => {
         setEditingBinding(record);
-        const storeRows = record.store_mappings
-            ? Object.entries(record.store_mappings).map(([alias, cid]) => ({ alias, customer_id: cid }))
+        // Extract customer IDs from store_mappings values
+        const storeCustomerIds = record.store_mappings
+            ? Object.values(record.store_mappings)
             : [];
         grpForm.setFieldsValue({
             wx_group_id: record.wx_group_id,
             wx_group_name: record.wx_group_name,
             gm_customer_id: record.gm_customer_id || undefined,
             gm_customer_name: record.gm_customer_name || undefined,
-            salemenu_ids: record.salemenu_ids || [],
-            store_rows: storeRows.length > 0 ? storeRows : undefined,
+            store_customer_ids: storeCustomerIds.length > 0 ? storeCustomerIds : undefined,
             reviewer_user_ids: record.reviewer_user_ids || [],
         });
         setGrpModalOpen(true);
     };
 
-    const buildStoreMappings = (rows?: { alias: string; customer_id: string }[]): Record<string, string> | undefined => {
-        if (!rows || rows.length === 0) return undefined;
+    const buildStoreMappings = (customerIds?: string[]): Record<string, string> | undefined => {
+        if (!customerIds || customerIds.length === 0) return undefined;
         const out: Record<string, string> = {};
-        for (const r of rows) {
-            const a = r.alias?.trim();
-            const c = r.customer_id?.trim();
-            if (a && c) out[a] = c;
+        for (const cid of customerIds) {
+            const c = cid?.trim();
+            if (!c) continue;
+            // Use customer name as the key, fall back to customer_id
+            const name = customerNameMap[c] || c;
+            out[name] = c;
         }
         return Object.keys(out).length > 0 ? out : undefined;
     };
@@ -205,7 +194,7 @@ export default function SettingsPage() {
     const handleSaveGroup = async () => {
         try {
             const values = await grpForm.validateFields();
-            const store_mappings = buildStoreMappings(values.store_rows);
+            const store_mappings = buildStoreMappings(values.store_customer_ids);
 
             if (editingBinding) {
                 // Update
@@ -213,7 +202,6 @@ export default function SettingsPage() {
                     wx_group_name: values.wx_group_name,
                     gm_customer_id: values.gm_customer_id || null,
                     gm_customer_name: values.gm_customer_name || null,
-                    salemenu_ids: values.salemenu_ids || [],
                     store_mappings: store_mappings || {},
                     reviewer_user_ids: values.reviewer_user_ids || [],
                 });
@@ -225,7 +213,6 @@ export default function SettingsPage() {
                     wx_group_name: values.wx_group_name,
                     gm_customer_id: values.gm_customer_id,
                     gm_customer_name: values.gm_customer_name,
-                    salemenu_ids: values.salemenu_ids,
                     store_mappings,
                     reviewer_user_ids: values.reviewer_user_ids,
                 });
@@ -264,9 +251,6 @@ export default function SettingsPage() {
         },
     ];
 
-    const salemenuNameMap: Record<string, string> = {};
-    for (const s of salemenus) salemenuNameMap[s.id] = s.name;
-
     const customerNameMap: Record<string, string> = {};
     for (const c of gmCustomers) customerNameMap[c.customer_id] = c.customer_name;
 
@@ -281,17 +265,6 @@ export default function SettingsPage() {
                 return name ? `${name} (${record.gm_customer_id})` : record.gm_customer_id;
             },
             width: 160,
-        },
-        {
-            title: '报价单', dataIndex: 'salemenu_ids', key: 'salemenu_ids',
-            render: (v?: string[]) => v && v.length ? (
-                <Space size={[0, 4]} wrap>
-                    {v.map((id) => {
-                        const name = salemenuNameMap[id];
-                        return <Tag key={id} color="blue">{name ? `${name}` : id}</Tag>;
-                    })}
-                </Space>
-            ) : '-',
         },
         {
             title: '门店映射', dataIndex: 'store_mappings', key: 'store_mappings',
@@ -322,11 +295,6 @@ export default function SettingsPage() {
 
     /* ────────────── Select options ────────────── */
 
-    const salemenuOptions = salemenus.map((s) => ({
-        label: `${s.name} (${s.id})`,
-        value: s.id,
-    }));
-
     const customerOptions = gmCustomers.map((c) => ({
         label: `${c.customer_name} (${c.customer_id})`,
         value: c.customer_id,
@@ -351,17 +319,7 @@ export default function SettingsPage() {
 
             <Card title={<Space><RobotOutlined /><span>微信机器人配置（有机云）</span></Space>}>
                 <Form form={yjyForm} layout="vertical" style={{ maxWidth: 500 }}>
-                    <Form.Item name="yjy_access_key" label="有机云账号 (accessKey)">
-                        <Input placeholder="有机云后台的登录账号" />
-                    </Form.Item>
-                    <Form.Item
-                        name="yjy_access_secret"
-                        label="有机云密码 (accessSecret)"
-                        extra={yjySecretSet ? <Text type="success">已设置，留空则不修改</Text> : undefined}
-                    >
-                        <Input.Password placeholder={yjySecretSet ? '已设置，留空不修改' : '有机云后台的登录密码'} />
-                    </Form.Item>
-                    <Form.Item name="yjy_robot_key" label="机器人 Key (robotKey)">
+                    <Form.Item name="yjy_robot_key" label="机器人 Key (robotKey)" extra="分配给当前商户微信对接机器人的唯一标识">
                         <Input placeholder="要使用的机器人的 robotKey" />
                     </Form.Item>
                     <Form.Item>
@@ -458,22 +416,6 @@ export default function SettingsPage() {
                         <Input placeholder="可选，用于界面显示" />
                     </Form.Item>
 
-                    <Divider plain>报价单</Divider>
-
-                    <Form.Item name="salemenu_ids" label="绑定报价单">
-                        <Select
-                            mode="multiple"
-                            showSearch
-                            allowClear
-                            placeholder="选择报价单（可多选）"
-                            loading={optionsLoading}
-                            options={salemenuOptions}
-                            filterOption={(input, option) =>
-                                (option?.label ?? '').toLowerCase().includes(input.toLowerCase())
-                            }
-                        />
-                    </Form.Item>
-
                     <Divider plain>审核员分配</Divider>
 
                     <Form.Item name="reviewer_user_ids" label="指定审核员"
@@ -494,48 +436,22 @@ export default function SettingsPage() {
                         />
                     </Form.Item>
 
-                    <Divider plain>门店映射（多门店/矩阵拆单）</Divider>
+                    <Divider plain>门店（多门店拆单）</Divider>
 
-                    <Form.List name="store_rows">
-                        {(fields, { add, remove }) => (
-                            <>
-                                {fields.map(({ key, name, ...restField }) => (
-                                    <Space key={key} style={{ display: 'flex', marginBottom: 8 }} align="baseline">
-                                        <Form.Item
-                                            {...restField}
-                                            name={[name, 'alias']}
-                                            rules={[{ required: true, message: '输入门店别名' }]}
-                                            style={{ width: 200 }}
-                                        >
-                                            <Input placeholder="门店别名 (如：柠檬)" />
-                                        </Form.Item>
-                                        <Text style={{ margin: '0 4px' }}>→</Text>
-                                        <Form.Item
-                                            {...restField}
-                                            name={[name, 'customer_id']}
-                                            rules={[{ required: true, message: '选择客户' }]}
-                                            style={{ width: 300 }}
-                                        >
-                                            <Select
-                                                showSearch
-                                                placeholder="选择观麦客户"
-                                                options={customerOptions}
-                                                filterOption={(input, option) =>
-                                                    (option?.label ?? '').toLowerCase().includes(input.toLowerCase())
-                                                }
-                                            />
-                                        </Form.Item>
-                                        <MinusCircleOutlined onClick={() => remove(name)} style={{ color: '#ff4d4f' }} />
-                                    </Space>
-                                ))}
-                                <Form.Item>
-                                    <Button type="dashed" onClick={() => add()} block icon={<PlusOutlined />}>
-                                        添加门店映射
-                                    </Button>
-                                </Form.Item>
-                            </>
-                        )}
-                    </Form.List>
+                    <Form.Item name="store_customer_ids" label="添加门店"
+                        extra="选择需要拆单的门店（观麦客户），留空则不拆单"
+                    >
+                        <Select
+                            mode="multiple"
+                            showSearch
+                            allowClear
+                            placeholder="选择门店（可多选）"
+                            options={customerOptions}
+                            filterOption={(input, option) =>
+                                (option?.label ?? '').toLowerCase().includes(input.toLowerCase())
+                            }
+                        />
+                    </Form.Item>
                 </Form>
             </Modal>
         </div>

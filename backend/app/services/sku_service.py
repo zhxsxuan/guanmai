@@ -235,18 +235,14 @@ class SKUMatcher:
 async def load_sku_catalog(
     db: AsyncSession,
     customer_id: str | None = None,
-    salemenu_ids: list[str] | None = None,
 ) -> list[SKUCache]:
     """Load active SKUs from the local cache.
 
-    If salemenu_ids is provided, returns all SKUs belonging to those salemenus.
     If customer_id is provided, only returns SKUs belonging to that customer's
     price list. Otherwise returns all active SKUs (legacy / fallback).
     """
     query = select(SKUCache).where(SKUCache.is_active.is_(True))
-    if salemenu_ids:
-        query = query.where(SKUCache.salemenu_id.in_(salemenu_ids))
-    elif customer_id:
+    if customer_id:
         query = query.where(SKUCache.gm_customer_id == customer_id)
     result = await db.execute(query)
     return list(result.scalars().all())
@@ -256,18 +252,16 @@ async def match_items(
     db: AsyncSession,
     items: list[dict],
     customer_id: str | None = None,
-    salemenu_ids: list[str] | None = None,
 ) -> list[dict]:
     """Match a list of parsed items to SKUs.
 
-    If salemenu_ids is provided, matches against the union of those salemenus.
     If customer_id is provided, only matches against that customer's SKUs.
     Modifies items in-place, filling in suggest_sku_id, suggest_sku_name,
     and confidence.
     """
-    skus = await load_sku_catalog(db, customer_id=customer_id, salemenu_ids=salemenu_ids)
+    skus = await load_sku_catalog(db, customer_id=customer_id)
     if not skus:
-        context = f" for salemenus {salemenu_ids}" if salemenu_ids else (f" for customer {customer_id}" if customer_id else "")
+        context = f" for customer {customer_id}" if customer_id else ""
         logger.warning("No SKUs in cache%s — skipping matching", context)
         return items
 
@@ -291,7 +285,6 @@ async def get_candidates_for_items(
     db: AsyncSession,
     items: list[dict],
     customer_id: str | None = None,
-    salemenu_ids: list[str] | None = None,
     n_candidates: int = 5,
 ) -> list[dict]:
     """Get top N SKU candidates for each item.
@@ -300,7 +293,7 @@ async def get_candidates_for_items(
     from all three matching layers.  The caller (typically LLM reranking)
     uses these candidates to select the best one.
     """
-    skus = await load_sku_catalog(db, customer_id=customer_id, salemenu_ids=salemenu_ids)
+    skus = await load_sku_catalog(db, customer_id=customer_id)
     if not skus:
         for item in items:
             item["candidates"] = []

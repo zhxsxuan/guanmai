@@ -114,11 +114,11 @@ export async function apiFetch<T>(
     }
 
     const res = await fetch(url, {
+        ...options,
         headers: {
             ...headers,
             ...(options.headers as Record<string, string> | undefined),
         },
-        ...options,
     });
 
     if (res.status === 401 && !path.startsWith('/auth/')) {

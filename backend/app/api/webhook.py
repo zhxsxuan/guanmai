@@ -106,10 +106,16 @@ async def notify_wechat_group(
     """
     from app.services.yjy_client import yjy_manager
 
-    client = None
-    if merchant_id:
-        client = yjy_manager.get_client_for_merchant(merchant_id)
+    client = yjy_manager.get_client()
     if not client:
+        logger.warning("Global YJY client not configured.")
+        return False
+
+    robot_key = None
+    if merchant_id:
+        robot_key = yjy_manager.get_robot_key_for_merchant(merchant_id)
+
+    if not robot_key:
         # Try to find merchant via group binding
         try:
             from app.database import async_session_factory
@@ -121,15 +127,16 @@ async def notify_wechat_group(
                 )
                 row = result.scalar_one_or_none()
                 if row:
-                    client = yjy_manager.get_client_for_merchant(str(row))
-        except Exception:
-            pass
+                    robot_key = yjy_manager.get_robot_key_for_merchant(str(row))
+        except Exception as e:
+            logger.error("Error looking up merchant for session %s: %s", session, e)
 
-    if not client:
-        logger.warning("No YJY client found for session=%s merchant=%s", session, merchant_id)
+    if not robot_key:
+        logger.warning("No YJY robot_key found for session=%s merchant=%s", session, merchant_id)
         return False
 
     return await client.send_text(
+        robot_key=robot_key,
         friends=[session],
         content=content,
         at_user_list=at,

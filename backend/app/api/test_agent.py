@@ -273,7 +273,7 @@ async def send_image(
         _process_image_task(
             task_id_str, img_bytes, media_url,
             group_id, user_id, binding.merchant_id,
-            binding.gm_customer_id, binding.salemenu_ids, binding.store_mappings,
+            binding.gm_customer_id, binding.store_mappings,
         )
     )
 
@@ -293,7 +293,6 @@ async def _process_image_task(
     user_id: str,
     merchant_id: uuid_mod.UUID,
     customer_id: str | None,
-    salemenu_ids: list[str] | None,
     store_mappings: dict[str, str] | None,
 ) -> None:
     """Background: classify → Vision LLM extract → SKU match → update task to REVIEWING."""
@@ -374,7 +373,7 @@ async def _process_image_task(
 
             # 4. SKU matching
             all_items = await match_and_rerank_items(
-                db, all_items, customer_id=customer_id, salemenu_ids=salemenu_ids,
+                db, all_items, customer_id=customer_id,
             )
 
             # 5. Build date_groups with store validation

@@ -382,7 +382,6 @@ async def match_and_rerank_items(
     db: "AsyncSession",
     items: list[dict],
     customer_id: str | None = None,
-    salemenu_ids: list[str] | None = None,
 ) -> list[dict]:
     """Match items to SKUs using traditional matching + LLM reranking.
 
@@ -395,7 +394,7 @@ async def match_and_rerank_items(
     from app.services.sku_service import get_candidates_for_items
 
     items = await get_candidates_for_items(
-        db, items, customer_id=customer_id, salemenu_ids=salemenu_ids,
+        db, items, customer_id=customer_id,
     )
 
     exact_threshold = 0.95
@@ -481,7 +480,7 @@ async def match_and_rerank_items(
     if retry_indices:
         from app.services.sku_service import load_sku_catalog, SKUMatcher
         retry_skus = await load_sku_catalog(
-            db, customer_id=customer_id, salemenu_ids=salemenu_ids,
+            db, customer_id=customer_id,
         )
         if retry_skus:
             retry_matcher = SKUMatcher(retry_skus)
@@ -996,7 +995,6 @@ async def parse_order_task(task_id: str) -> None:
             from app.models.merchant import GroupBinding
 
             customer_id = None
-            salemenu_ids = None
             binding_result = await db.execute(
                 select(GroupBinding).where(
                     and_(
@@ -1008,9 +1006,8 @@ async def parse_order_task(task_id: str) -> None:
             binding = binding_result.scalar_one_or_none()
             if binding:
                 customer_id = binding.gm_customer_id
-                salemenu_ids = binding.salemenu_ids
-                logger.info("Task %s: matching SKUs for customer %s, salemenus %s",
-                            task_id, customer_id, salemenu_ids)
+                logger.info("Task %s: matching SKUs for customer %s",
+                            task_id, customer_id)
 
             stores_result: list[dict] = []
             date_groups_result: list[dict] = []
@@ -1058,7 +1055,6 @@ async def parse_order_task(task_id: str) -> None:
                 all_raw_items = await match_and_rerank_items(
                     db, all_raw_items,
                     customer_id=customer_id,
-                    salemenu_ids=salemenu_ids,
                 )
 
             if group_meta:

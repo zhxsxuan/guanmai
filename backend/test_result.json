@@ -1,0 +1,17 @@
+{
+  "status": "success",
+  "connected": true,
+  "robots": [
+    {
+      "lastLoginTime": "2026-03-09 19:34:14",
+      "aliasName": "guanmai0",
+      "robotKey": "aae721b3047f46beb5ba77a8fa4a2523",
+      "headImg": "https://wx.qlogo.cn/mmhead/ver_1/GNN5BrcBVoIM0zVIr7G8q7F9iaQhnCSkVMXZKQN73pABLrnmnTt0IY9BmaHuAqQgpfI0er0OQPMzWtqVWBdOFfjUsshSMmFSNxcrrpXUe0O0Rckn9CjLJ9sQtZ7zlRfOR/0",
+      "robotStatus": 1,
+      "nickName": "观麦渠道合伙人负责人阿威",
+      "clientCode": "guanmai",
+      "wxid": "wxid_4ka3hgcajb4r12",
+      "robotId": 97543
+    }
+  ]
+}

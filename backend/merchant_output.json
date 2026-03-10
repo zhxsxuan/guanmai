@@ -1,0 +1,16 @@
+{
+  "name": "温小头测试站点",
+  "gm_station_id": "T43206",
+  "yjy_access_key": "guanmai",
+  "yjy_robot_key": "guanmai0",
+  "users": [
+    {
+      "username": "wenxiaotou01",
+      "role": "admin"
+    },
+    {
+      "username": "test",
+      "role": "operator"
+    }
+  ]
+}

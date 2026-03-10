@@ -14,6 +14,7 @@ import {
     Statistic,
     Row,
     Col,
+    Select,
 } from 'antd';
 import {
     SyncOutlined,
@@ -62,6 +63,9 @@ export default function CustomersPage() {
     const [searchText, setSearchText] = useState('');
     const [syncingIds, setSyncingIds] = useState<Set<string>>(new Set());
 
+    const [syncFilter, setSyncFilter] = useState<'all' | 'synced' | 'unsynced'>('all');
+    const [boundFilter, setBoundFilter] = useState<'all' | 'bound' | 'unbound'>('all');
+
     const loadCustomers = useCallback(async () => {
         setLoading(true);
         try {
@@ -100,15 +104,25 @@ export default function CustomersPage() {
         }
     };
 
-    const filtered = searchText
-        ? customers.filter(
-            (c) =>
-                c.customer_name.toLowerCase().includes(searchText.toLowerCase()) ||
-                c.customer_id.includes(searchText) ||
-                c.address.toLowerCase().includes(searchText.toLowerCase()) ||
-                c.phone.includes(searchText)
-        )
-        : customers;
+    let filtered = customers;
+
+    if (searchText) {
+        const lowerSearch = searchText.toLowerCase();
+        filtered = filtered.filter((c) =>
+            c.customer_name.toLowerCase().includes(lowerSearch) ||
+            c.customer_id.includes(searchText) ||
+            c.address.toLowerCase().includes(lowerSearch) ||
+            c.phone.includes(searchText)
+        );
+    }
+
+    if (syncFilter !== 'all') {
+        filtered = filtered.filter((c) => syncFilter === 'synced' ? c.sku_synced_count > 0 : c.sku_synced_count === 0);
+    }
+
+    if (boundFilter !== 'all') {
+        filtered = filtered.filter((c) => boundFilter === 'bound' ? !!c.bound_group : !c.bound_group);
+    }
 
     const boundCount = customers.filter((c) => c.bound_group).length;
     const syncedCount = customers.filter((c) => c.sku_synced_count > 0).length;
@@ -242,16 +256,38 @@ export default function CustomersPage() {
                 </Col>
             </Row>
 
-            {/* Search */}
+            {/* Search and Filters */}
             <Card size="small" style={{ marginBottom: 16 }}>
-                <Search
-                    placeholder="搜索客户名称、ID、地址或电话..."
-                    allowClear
-                    onSearch={(v) => setSearchText(v)}
-                    onChange={(e) => { if (!e.target.value) setSearchText(''); }}
-                    style={{ width: 400 }}
-                    prefix={<SearchOutlined />}
-                />
+                <Space wrap>
+                    <Search
+                        placeholder="搜索客户名称、ID、地址或电话..."
+                        allowClear
+                        onSearch={(v) => setSearchText(v)}
+                        onChange={(e) => { if (!e.target.value) setSearchText(''); }}
+                        style={{ width: 300 }}
+                        prefix={<SearchOutlined />}
+                    />
+                    <Select
+                        value={syncFilter}
+                        onChange={setSyncFilter}
+                        style={{ width: 140 }}
+                        options={[
+                            { value: 'all', label: '全部同步状态' },
+                            { value: 'synced', label: '已同步 SKU' },
+                            { value: 'unsynced', label: '未同步 SKU' },
+                        ]}
+                    />
+                    <Select
+                        value={boundFilter}
+                        onChange={setBoundFilter}
+                        style={{ width: 140 }}
+                        options={[
+                            { value: 'all', label: '全部群绑定状态' },
+                            { value: 'bound', label: '已绑定群' },
+                            { value: 'unbound', label: '未绑定群' },
+                        ]}
+                    />
+                </Space>
             </Card>
 
             {/* Table */}

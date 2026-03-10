@@ -24,27 +24,36 @@ async def handle_yjy_message(msg: dict, robot_key: str = "") -> None:
     # We only care about chat.message or message.image (if they use that)
     if msg_type not in ("chat.message", "message.image"):
         return
-
+        
+    import json
+    with open("yjy_debug_msg.json", "w", encoding="utf-8") as f:
+        json.dump(msg, f, ensure_ascii=False, indent=2)
+    
     # Check if it's a group message
     is_room = msg.get("isChatRoomMessage", 0)
-    group_id = str(msg.get("chatUser", "")).strip()
-    user_id = str(msg.get("senderWxid", "")).strip()
     
-    # If not a group msg, skip (or handle private msg differently if needed)
-    if not is_room or not group_id:
-        # For private messages, chatUser might be the sender's wxid
-        if not group_id and user_id:
-            group_id = user_id
-        if not group_id:
-            return
+    # In Youjiyun, senderWxid for groups is the group's wxid.
+    # The actual sender's wxid is in chatRoomRealUser.
+    # For private messages, senderWxid is the friend's wxid.
+    group_id = str(msg.get("senderWxid", "")).strip() if is_room else ""
+    user_id = str(msg.get("chatRoomRealUser", "")).strip() if is_room else str(msg.get("senderWxid", "")).strip()
+    
+    if is_room and not group_id:
+        group_id = str(msg.get("chatroom", "")).strip() or str(msg.get("chatUser", "")).strip()
+        
+    if not is_room:
+        group_id = user_id
+        
+    if not group_id:
+        return
 
     # Skip bot's own messages
     if msg.get("isSendFromSelf", 0) == 1:
         return
 
-    content_type = msg.get("msgType", 1)  # 1=text, 3=image
+    content_type = int(msg.get("msgType", 1))  # 1=text, 3=image
     
-    logger.info("YJY WS message received: group='%s' user='%s' msgType=%s", group_id, user_id, content_type)
+    logger.info("YJY WS message received: type=%s, msgType=%s, group='%s', user='%s', content='%s'", msg_type, content_type, group_id, user_id, msg.get("content", ""))
     
     async with async_session_factory() as db:
         # Check if group is bound to a merchant
@@ -54,16 +63,20 @@ async def handle_yjy_message(msg: dict, robot_key: str = "") -> None:
         binding = binding_result.scalars().first()
         
         if not binding:
-            logger.debug("Unbound YJY group '%s', ignoring message.", group_id)
+            logger.info("Unbound YJY group '%s', ignoring message.", group_id)
             return
             
         merchant_id = binding.merchant_id
+        logger.info("Found binding for group '%s' -> merchant_id: %s", group_id, merchant_id)
 
         # Text Message
         if content_type == 1:
             content = str(msg.get("content", "")).strip()
             if not content:
+                logger.info("Text message has no content, ignoring")
                 return
+            
+            logger.info("Saving message to context and calling agent...")
 
             from app.services.context_service import save_message
             await save_message(db, group_id, user_id, "user", content)

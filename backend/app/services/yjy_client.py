@@ -1,4 +1,4 @@
-"""Youjiyun WeChat Bot API Client — per-merchant multi-tenant."""
+"""Youjiyun WeChat Bot API Client — single global connection."""
 
 import asyncio
 import json
@@ -14,14 +14,12 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 
-class YoujiyunClient:
-    """Client for a single Youjiyun account (one merchant's WeChat bot)."""
+class YoujiyunGlobalClient:
+    """Client for the global Youjiyun account, managing all robots via one WebSocket."""
 
-    def __init__(self, access_key: str, access_secret: str, robot_key: str,
-                 api_url: str = "https://www.yjiyun.com"):
+    def __init__(self, access_key: str, access_secret: str, api_url: str = "https://www.yjiyun.com"):
         self._access_key = access_key
         self._access_secret = access_secret
-        self._robot_key = robot_key
         self._api_url = api_url.rstrip("/")
 
         self._access_token: str = ""
@@ -36,11 +34,7 @@ class YoujiyunClient:
 
     @property
     def is_configured(self) -> bool:
-        return bool(self._access_key and self._access_secret and self._robot_key)
-
-    @property
-    def robot_key(self) -> str:
-        return self._robot_key
+        return bool(self._access_key and self._access_secret)
 
     def set_message_handler(self, handler: Callable[[dict, str], Awaitable[None]]):
         """Set the async callback for incoming WebSocket messages.
@@ -55,7 +49,7 @@ class YoujiyunClient:
             return self._access_token
 
         if not self.is_configured:
-            raise RuntimeError("Youjiyun API credentials not configured.")
+            raise RuntimeError("Global Youjiyun API credentials not configured.")
 
         url = f"{self._api_url}/robotapi/client/auth"
         payload = {
@@ -77,15 +71,14 @@ class YoujiyunClient:
             expire_minutes = int(inner.get("expireMinutes", 60))
             self._token_expires = time.time() + (expire_minutes * 60) - 300
 
-            logger.info("Youjiyun token refreshed for robot=%s, expires in ~%d min",
-                        self._robot_key[:8], expire_minutes)
+            logger.info("Global Youjiyun token refreshed, expires in ~%d min", expire_minutes)
             return self._access_token
 
     async def _ws_heartbeat_loop(self):
         counter = 1
         while self._is_running:
             try:
-                if self._ws and self._ws.open:
+                if self._ws:
                     heartbeat = {
                         "type": "chat.heart",
                         "messageId": f"hb_{int(time.time())}_{counter}",
@@ -94,7 +87,7 @@ class YoujiyunClient:
                     await self._ws.send(json.dumps(heartbeat))
                     counter += 1
             except Exception as e:
-                logger.debug("YJY heartbeat failed (robot=%s): %s", self._robot_key[:8], e)
+                logger.debug("YJY global heartbeat failed: %s", e)
             await asyncio.sleep(30)
 
     async def _ws_connect_and_listen(self):
@@ -105,10 +98,10 @@ class YoujiyunClient:
                 token = await self._authenticate()
                 ws_url = f"{self._api_url.replace('http', 'ws')}/chat?name={self._access_key}&token={token}"
 
-                logger.info("Connecting YJY WebSocket for robot=%s ...", self._robot_key[:8])
+                logger.info("Connecting YJY Global WebSocket ...")
                 async with websockets.connect(ws_url, ping_interval=None) as ws:
                     self._ws = ws
-                    logger.info("YJY WebSocket connected (robot=%s).", self._robot_key[:8])
+                    logger.info("YJY Global WebSocket connected.")
                     reconnect_delay = 5.0
 
                     async for message_text in ws:
@@ -119,7 +112,8 @@ class YoujiyunClient:
                             if msg.get("type") == "chat.heart":
                                 continue
                             if self._message_handler:
-                                asyncio.create_task(self._message_handler(msg, self._robot_key))
+                                robot_key = str(msg.get("robotKey", ""))
+                                asyncio.create_task(self._message_handler(msg, robot_key))
                         except json.JSONDecodeError:
                             logger.error("Bad YJY WS JSON: %s", message_text[:200])
                         except Exception as e:
@@ -129,18 +123,18 @@ class YoujiyunClient:
                 break
             except Exception as e:
                 self._ws = None
-                logger.error("YJY WS disconnected (robot=%s): %s. Retry in %.0fs",
-                             self._robot_key[:8], e, reconnect_delay)
+                logger.error("YJY Global WS disconnected: %s. Retry in %.0fs", e, reconnect_delay)
                 await asyncio.sleep(reconnect_delay)
                 reconnect_delay = min(reconnect_delay * 2, 60.0)
 
     async def start(self):
         if not self.is_configured:
+            logger.info("Global Youjiyun not configured (missing yjy_access_key/secret), skipping start.")
             return
         self._is_running = True
         self._ws_task = asyncio.create_task(self._ws_connect_and_listen())
         self._heartbeat_task = asyncio.create_task(self._ws_heartbeat_loop())
-        logger.info("YJY client started for robot=%s", self._robot_key[:8])
+        logger.info("YJY Global client started.")
 
     async def stop(self):
         self._is_running = False
@@ -148,21 +142,21 @@ class YoujiyunClient:
             self._ws_task.cancel()
         if self._heartbeat_task:
             self._heartbeat_task.cancel()
-        if self._ws and self._ws.open:
+        if self._ws:
             await self._ws.close()
         self._ws = None
-        logger.info("YJY client stopped for robot=%s", self._robot_key[:8])
+        logger.info("YJY Global client stopped.")
 
-    async def send_text(self, friends: list[str], content: str,
+    async def send_text(self, robot_key: str, friends: list[str], content: str,
                         at_user_list: list[str] | None = None) -> bool:
-        if not self._ws or not self._ws.open:
-            logger.error("Cannot send text: YJY WS not connected (robot=%s)", self._robot_key[:8])
+        if not self._ws:
+            logger.error("Cannot send text: YJY WS not connected (robot=%s)", robot_key[:8])
             return False
         try:
             token = await self._authenticate()
             payload = {
                 "type": "robot.text.send",
-                "robotKey": self._robot_key,
+                "robotKey": robot_key,
                 "token": token,
                 "messageId": f"tx_{int(time.time()*1000)}",
                 "friends": friends,
@@ -176,15 +170,15 @@ class YoujiyunClient:
             logger.error("Failed to send text via YJY: %s", e)
             return False
 
-    async def send_image(self, friends: list[str], pic_url: str) -> bool:
-        if not self._ws or not self._ws.open:
-            logger.error("Cannot send image: YJY WS not connected (robot=%s)", self._robot_key[:8])
+    async def send_image(self, robot_key: str, friends: list[str], pic_url: str) -> bool:
+        if not self._ws:
+            logger.error("Cannot send image: YJY WS not connected (robot=%s)", robot_key[:8])
             return False
         try:
             token = await self._authenticate()
             payload = {
                 "type": "robot.image.send",
-                "robotKey": self._robot_key,
+                "robotKey": robot_key,
                 "token": token,
                 "messageId": f"img_{int(time.time()*1000)}",
                 "friends": friends,
@@ -206,15 +200,13 @@ class YoujiyunClient:
             resp.raise_for_status()
             return resp.json().get("model", [])
 
-    async def get_group_list(self, robot_key: str | None = None,
-                             n: int = 200, offset: int = 0) -> list[dict]:
+    async def get_group_list(self, robot_key: str, n: int = 200, offset: int = 0) -> list[dict]:
         token = await self._authenticate()
-        rk = robot_key or self._robot_key
         url = f"{self._api_url}/robotapi/group/list"
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.post(
                 url,
-                data={"r": rk, "n": str(n), "offset": str(offset)},
+                data={"r": robot_key, "n": str(n), "offset": str(offset)},
                 headers={"token": token},
             )
             resp.raise_for_status()
@@ -222,18 +214,36 @@ class YoujiyunClient:
 
 
 # ═══════════════════════════════════════════════════════════════════════
-# Multi-tenant client manager
+# Multi-tenant mapping manager
 # ═══════════════════════════════════════════════════════════════════════
 
 class YoujiyunClientManager:
-    """Manages one YoujiyunClient per merchant. Started/stopped by FastAPI lifecycle."""
+    """Manages the global YJY client and merchant routing."""
 
     def __init__(self):
-        self._clients: dict[str, YoujiyunClient] = {}  # robot_key -> client
+        self.global_client = YoujiyunGlobalClient(
+            access_key=settings.yjy_access_key,
+            access_secret=settings.yjy_access_secret,
+            api_url=settings.yjy_api_url,
+        )
         self._robot_to_merchant: dict[str, str] = {}     # robot_key -> merchant_id (str)
 
     async def start_all(self):
-        """Load all merchants with yjy credentials from DB and start their clients."""
+        """Start the global client and load robot mappings from DB."""
+        await self.reload_merchant_mappings()
+        
+        # Only start the global client once
+        if getattr(self, "_started", False):
+            return
+            
+        from app.services.yjy_webhook import handle_yjy_message
+        self.global_client.set_message_handler(handle_yjy_message)
+        await self.global_client.start()
+        self._started = True
+        logger.info("YJY Global Client Manager started.")
+
+    async def reload_merchant_mappings(self):
+        """Reload the robot_key <-> merchant mapping from the DB."""
         from app.database import async_session_factory
         from sqlalchemy import select
         from app.models.merchant import Merchant
@@ -241,8 +251,6 @@ class YoujiyunClientManager:
         async with async_session_factory() as db:
             result = await db.execute(
                 select(Merchant).where(
-                    Merchant.yjy_access_key.isnot(None),
-                    Merchant.yjy_access_key != "",
                     Merchant.yjy_robot_key.isnot(None),
                     Merchant.yjy_robot_key != "",
                     Merchant.is_active == True,  # noqa: E712
@@ -250,48 +258,38 @@ class YoujiyunClientManager:
             )
             merchants = result.scalars().all()
 
-        if not merchants:
-            logger.info("No merchants with Youjiyun credentials configured.")
-            return
-
-        from app.services.yjy_webhook import handle_yjy_message
-
+        self._robot_to_merchant.clear()
         for m in merchants:
-            client = YoujiyunClient(
-                access_key=m.yjy_access_key,  # type: ignore
-                access_secret=m.yjy_access_secret or "",
-                robot_key=m.yjy_robot_key,  # type: ignore
-                api_url=settings.yjy_api_url,
-            )
-            client.set_message_handler(handle_yjy_message)
-            self._clients[m.yjy_robot_key] = client  # type: ignore
-            self._robot_to_merchant[m.yjy_robot_key] = str(m.id)  # type: ignore
-            await client.start()
+            if m.yjy_robot_key:
+                self._robot_to_merchant[m.yjy_robot_key] = str(m.id)
 
-        logger.info("Started %d Youjiyun client(s).", len(self._clients))
+        logger.info("Reloaded YJY mapping: %d robots mapped to merchants.", len(self._robot_to_merchant))
 
     async def stop_all(self):
-        for client in self._clients.values():
-            await client.stop()
-        self._clients.clear()
+        await self.global_client.stop()
         self._robot_to_merchant.clear()
-        logger.info("All Youjiyun clients stopped.")
+        self._started = False
+        logger.info("YJY Global Client Manager stopped.")
 
-    def get_client_by_robot_key(self, robot_key: str) -> YoujiyunClient | None:
-        return self._clients.get(robot_key)
+    @property
+    def is_global_configured(self) -> bool:
+        return self.global_client.is_configured
 
-    def get_client_for_merchant(self, merchant_id: str) -> YoujiyunClient | None:
-        """Find the YJY client for a specific merchant."""
+    def get_merchant_id_for_robot(self, robot_key: str) -> str | None:
+        """Find which merchant_id corresponds to a given robot_key."""
+        return self._robot_to_merchant.get(robot_key)
+
+    def get_robot_key_for_merchant(self, merchant_id: str) -> str | None:
+        """Find which robot_key is used by a given merchant."""
         for rk, mid in self._robot_to_merchant.items():
             if mid == merchant_id:
-                return self._clients.get(rk)
+                return rk
         return None
 
-    def get_any_configured_client(self) -> YoujiyunClient | None:
-        """Return the first available client (for admin-level operations like listing groups)."""
-        for client in self._clients.values():
-            if client.is_configured:
-                return client
+    def get_client(self) -> YoujiyunGlobalClient | None:
+        """Return the global client if it is configured."""
+        if self.global_client.is_configured:
+            return self.global_client
         return None
 
 

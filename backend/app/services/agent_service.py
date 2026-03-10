@@ -31,6 +31,26 @@ logger = logging.getLogger(__name__)
 # ── Utility functions ─────────────────────────────────────────────────
 
 
+def _is_likely_order_text(content: str) -> bool:
+    """Check if the raw text has basic order characteristics."""
+    if not content: return False
+    
+    # If it's just a number or very short gibberish without keywords, ignore it
+    s = content.strip()
+    if s.isdigit() and len(s) < 4:
+        return False
+        
+    keywords = ["买", "来", "订", "加", "斤", "个", "箱", "件", "份", "把", "把", "只", "包", "克", "两", "吨", "车", "菜", "肉", "单"]
+    if any(kw in s for kw in keywords): 
+        return True
+        
+    # If it has digits AND is long enough to be an item name like "土豆 1"
+    if any(c.isdigit() for c in s) and len(s) > 2: 
+        return True
+        
+    return False
+
+
 def _rebuild_date_groups(ai_result: dict[str, Any]) -> None:
     """Keep date_groups in sync after item edits."""
     items = ai_result.get("items", [])
@@ -468,6 +488,14 @@ async def agent_handle_message(
 
     Returns a reply string, or None if the message is irrelevant.
     """
+    from app.services.ai_service import classify_intent, IntentResult
+    
+    # 1. Fast rejection using intent classifier
+    intent, reason = await classify_intent(content=content)
+    if intent == IntentResult.NOT_ORDER:
+        logger.info("Message classified as NOT_ORDER (%s), ignoring: %s", reason, content[:60])
+        return None
+
     from app.services.context_service import (
         format_active_order,
         format_order_habits,
@@ -619,9 +647,11 @@ async def agent_handle_message(
             else:
                 replies.append(f"未知操作: {func_name}")
 
+        replies = [r for r in replies if r.strip()]
         reply = "\n".join(replies)
-        await save_message(db, group_id, user_id, "assistant", reply, merchant_id=merchant_id)
-        return reply
+        if reply:
+            await save_message(db, group_id, user_id, "assistant", reply, merchant_id=merchant_id)
+        return reply or None
     except Exception:
         logger.exception("Agent LLM call failed for %s/%s", group_id, user_id)
         return "系统处理消息时出错，请稍后重试。"
@@ -643,6 +673,8 @@ async def _handle_create_order(
 
     items_raw = args.get("items", [])
     if not items_raw:
+        if not _is_likely_order_text(content):
+            return ""
         return "未检测到商品信息，请发送商品名称和数量。"
 
     # Normalize items (skip zero/null quantity — empty rows from OCR/LLM)
@@ -665,6 +697,8 @@ async def _handle_create_order(
         )
 
     if not normalized:
+        if not _is_likely_order_text(content):
+            return ""
         return "未检测到有效商品（所有商品数量为空），请重新发送。"
 
     # Get group binding
@@ -680,12 +714,10 @@ async def _handle_create_order(
 
     # SKU matching
     customer_id = binding.gm_customer_id
-    salemenu_ids = binding.salemenu_ids
     matched = await match_and_rerank_items(
         db,
         normalized,
         customer_id=customer_id,
-        salemenu_ids=salemenu_ids,
     )
 
     # Build date groups and validate store names
@@ -874,6 +906,8 @@ async def _handle_add_items(
 
     new_items_raw = args.get("items", [])
     if not new_items_raw:
+        if not _is_likely_order_text(content):
+            return ""
         return "请指定要追加的商品。"
 
     active = await get_active_order(db, group_id, user_id)
@@ -902,6 +936,8 @@ async def _handle_add_items(
         )
 
     if not normalized:
+        if not _is_likely_order_text(content):
+            return ""
         return "未检测到有效商品（所有商品数量为空），请指定商品和数量。"
 
     filters2 = [GroupBinding.wx_group_id == group_id]
@@ -912,13 +948,11 @@ async def _handle_add_items(
     )
     binding = binding_result.scalar_one_or_none()
     customer_id = binding.gm_customer_id if binding else None
-    salemenu_ids = binding.salemenu_ids if binding else None
 
     matched_new = await match_and_rerank_items(
         db,
         normalized,
         customer_id=customer_id,
-        salemenu_ids=salemenu_ids,
     )
 
     # Add to existing task
